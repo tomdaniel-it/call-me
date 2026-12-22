@@ -7,12 +7,14 @@
   "scripts": {
     "prestart": "bun install --silent --frozen-lockfile",
     "start": "bun run src/index.ts",
-    "dev": "bun --watch src/index.ts"
+    "dev": "bun --watch src/index.ts",
+    "security": "bun run src/security-setup.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@ngrok/ngrok": "^1.8.1",
     "openai": "^4.104.0",
+    "sherpa-onnx-node": "2.0.4",
     "ws": "^8.23.4"
   },
   "devDependencies": {

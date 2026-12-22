@@ -23,6 +23,8 @@ import {
   type Interruption,
 } from './turn-taking.js';
 import type { CallTunnel } from './call-tunnel.js';
+import type { CallerCheck, CheckLine, Level, Purpose } from './caller-check.js';
+import { SpeechRecorder } from './voice-id.js';
 
 /** Audio Claude is currently playing to the caller */
 interface PlaybackState {
@@ -67,6 +69,9 @@ interface CallState {
   bargeIn: BargeInDetector;        // detects the caller talking over Claude
   playback: PlaybackState | null;  // audio playing right now
   lastPlayback: { text: string; endedAt: number } | null;
+  recorder: SpeechRecorder;        // caller audio during a caller check
+  machine: boolean;                // the provider heard an answering machine
+  passed: Level;                   // caller check passed in this call
 }
 
 export interface ServerConfig {
@@ -79,6 +84,7 @@ export interface ServerConfig {
   transcriptTimeoutMs: number;
   bargeIn: BargeInSettings;
   tunnel?: CallTunnel;  // opened per call; without it publicUrl is used as is
+  callerCheck?: CallerCheck;  // who answered? Inactive until set up
 }
 
 export function loadServerConfig(publicUrl: string): ServerConfig {
@@ -212,6 +218,7 @@ export class CallManager {
           if (audioData) {
             audioState.sttSession.sendAudio(audioData);
             audioState.bargeIn.inboundAudio(audioData);
+            audioState.recorder.push(audioData);
           }
         }
       });
@@ -418,6 +425,7 @@ export class CallManager {
         case 'call.machine.detection.ended':
           const result = event.data?.payload?.result;
           console.error(`AMD result: ${result}`);
+          if (String(result).startsWith('machine')) state.machine = true;
           break;
 
         case 'streaming.started':
@@ -477,8 +485,40 @@ export class CallManager {
   }
 
   async initiateCall(
-    message: string
+    message: string,
+    purpose: Purpose = 'instructions'
   ): Promise<{ callId: string; response: string; interruption: Interruption | null }> {
+    const checkFirst = !this.isCleared('none', purpose);
+    let ttsPromise: Promise<Buffer> | null = null;
+
+    return this.placeCall(
+      () => {
+        if (checkFirst) return;
+        // Start TTS generation in parallel with waiting for connection
+        // This reduces latency by generating audio while Twilio establishes the stream
+        ttsPromise = this.generateTTSAudio(message);
+        ttsPromise.catch(() => {});  // handled at the await below; unhandled it would stop the server
+      },
+      async (state) => {
+        let interruption: Interruption | null;
+        if (checkFirst) {
+          // Nothing of the message is spoken until the caller is verified
+          interruption = await this.speak(state, (await this.checkCaller(state, purpose, false)) + message);
+        } else {
+          // Send the pre-generated audio and listen for response
+          interruption = await this.sendPreGeneratedAudio(state, message, await ttsPromise!);
+        }
+        const response = await this.listen(state);
+        state.conversationHistory.push({ speaker: 'claude', message });
+        state.conversationHistory.push({ speaker: 'user', message: response });
+
+        return { callId: state.callId, response, interruption };
+      }
+    );
+  }
+
+  /** Dial, connect the audio, then run `converse`. Hangs up if anything fails. */
+  private async placeCall<T>(whileRinging: () => void, converse: (state: CallState) => Promise<T>): Promise<T> {
     const callId = `call-${++this.currentCallId}-${Date.now()}`;
 
     // Create realtime transcription session via provider
@@ -522,6 +562,9 @@ export class CallManager {
       bargeIn,
       playback: null,
       lastPlayback: null,
+      recorder: new SpeechRecorder(),
+      machine: false,
+      passed: 'none',
     };
 
     // Turn-taking: keep every utterance, and let the caller cut Claude off
@@ -554,21 +597,9 @@ export class CallManager {
 
       console.error(`Call initiated: ${callControlId} -> ${this.config.userPhoneNumber}`);
 
-      // Start TTS generation in parallel with waiting for connection
-      // This reduces latency by generating audio while Twilio establishes the stream
-      const ttsPromise = this.generateTTSAudio(message);
-      ttsPromise.catch(() => {});  // handled at the await below; unhandled it would stop the server
-
+      whileRinging();
       await this.waitForConnection(callId, ANSWER_TIMEOUT_MS);
-
-      // Send the pre-generated audio and listen for response
-      const audioData = await ttsPromise;
-      const interruption = await this.sendPreGeneratedAudio(state, message, audioData);
-      const response = await this.listen(state);
-      state.conversationHistory.push({ speaker: 'claude', message });
-      state.conversationHistory.push({ speaker: 'user', message: response });
-
-      return { callId, response, interruption };
+      return await converse(state);
     } catch (error) {
       // Also stops the phone ringing or an open line if we can't go on
       await this.abortCall(state, error instanceof Error ? error.message : 'Call failed');
@@ -578,11 +609,85 @@ export class CallManager {
     }
   }
 
+  // ---- Caller check (fork; docs/fork/changes/005-caller-check.md) ----
+
+  private isCleared(passed: Level, purpose: Purpose): boolean {
+    return this.config.callerCheck?.covers(passed, purpose) ?? true;
+  }
+
+  /** What Claude must know about who is on the line, added to tool results */
+  clearance(callId: string): { active: boolean; instructions: boolean; privateInfo: boolean } {
+    const passed = this.activeCalls.get(callId)?.passed ?? 'none';
+    return {
+      active: this.config.callerCheck?.isActive() ?? false,
+      instructions: this.isCleared(passed, 'instructions'),
+      privateInfo: this.isCleared(passed, 'private_info'),
+    };
+  }
+
+  /** Verify the caller; returns the greeting to put before the message */
+  private async checkCaller(state: CallState, purpose: Purpose, midCall: boolean): Promise<string> {
+    const check = this.config.callerCheck!;
+    state.passed = await check.verify(this.checkLine(state), purpose, midCall);
+    const name = check.settings.userName;
+    return midCall ? 'Thank you. ' : name ? `Hello ${name}. ` : 'Hello. ';
+  }
+
+  /** Check first if this message needs more than the caller has passed; ends the call if that fails */
+  private async clearCaller(state: CallState, purpose?: Purpose): Promise<string> {
+    if (!purpose || this.isCleared(state.passed, purpose)) return '';
+    const saidBefore = state.inbox.drain();  // for Claude, not an answer to the check
+    try {
+      const greeting = await this.checkCaller(state, purpose, true);
+      state.inbox.restore(saidBefore);
+      return greeting;
+    } catch (error) {
+      await this.abortCall(state, error instanceof Error ? error.message : 'Caller check failed');
+      this.activeCalls.delete(state.callId);
+      throw error;
+    }
+  }
+
+  private checkLine(state: CallState): CheckLine {
+    return {
+      say: async (text) => {
+        state.recorder.pause();
+        await this.speak(state, text, false);
+      },
+      listen: async (timeoutMs) => {
+        try {
+          return await Promise.race([state.inbox.waitForUtterance(timeoutMs), this.waitForHangup(state)]);
+        } catch (error) {
+          state.inbox.cancelWait();
+          if (state.hungUp) throw new Error(state.failure || 'Call was hung up by user');
+          return null;
+        }
+      },
+      drain: () => state.inbox.drain(),
+      recorder: state.recorder,
+      isMachine: () => state.machine,
+    };
+  }
+
+  /** Call the user to record a voiceprint for one situation (handset, car, ...) */
+  async enrollVoice(label: string): Promise<{ seconds: number; consistency: number }> {
+    const check = this.config.callerCheck;
+    if (!check) throw new Error('The caller check is not available');
+    return this.placeCall(() => {}, async (state) => {
+      const result = await check.enroll(this.checkLine(state), label);
+      await this.abortCall(state, 'Voiceprint recorded');
+      this.activeCalls.delete(state.callId);
+      return result;
+    });
+  }
+
   async continueCall(
     callId: string,
-    message: string
+    message: string,
+    purpose?: Purpose
   ): Promise<{ response: string; interruption: Interruption | null }> {
     const state = this.liveCall(callId);
+    message = (await this.clearCaller(state, purpose)) + message;
 
     const { response, interruption } = await this.speakAndListen(state, message);
     state.conversationHistory.push({ speaker: 'claude', message });
@@ -591,8 +696,9 @@ export class CallManager {
     return { response, interruption };
   }
 
-  async speakOnly(callId: string, message: string): Promise<{ interruption: Interruption | null }> {
+  async speakOnly(callId: string, message: string, purpose?: Purpose): Promise<{ interruption: Interruption | null }> {
     const state = this.liveCall(callId);
+    message = (await this.clearCaller(state, purpose)) + message;
 
     const interruption = await this.speak(state, message);
     state.conversationHistory.push({ speaker: 'claude', message });

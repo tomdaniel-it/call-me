@@ -13,13 +13,14 @@ The owner uses CallMe as the "phone call" part of a personal assistant setup:
 Upstream CallMe couldn't be interrupted mid-sentence, and it silently dropped what the caller said while Claude was talking or thinking. The fork fixes both (barge-in).
 Because the fork is public and will hold settings for phone and speech providers, it also has strict secret guardrails.
 
-## What exists (as of 1.0.3-fork.2)
+## What exists (as of 1.0.3-fork.3)
 
 | Area | State | Where |
 | --- | --- | --- |
 | Barge-in | Built; tested with unit tests and simulated calls over a fake Twilio media stream; **never tested on a real phone call** | [changes/001-barge-in.md](changes/001-barge-in.md) |
 | Telnyx speech | Built; replaces OpenAI. Tested against a fake of Telnyx's API built from its docs; **never used with a real Telnyx key** | [changes/003-telnyx-speech.md](changes/003-telnyx-speech.md) |
 | Call security | Built; 55 server tests pass in total. **Never tested on a real call** | [changes/004-call-security.md](changes/004-call-security.md) |
+| Caller check | Built: voice, authenticator codes, three levels. Tested in simulated calls, and the voice model with synthetic voices. **Never tested on a real call; the pass mark is not tuned** | [changes/005-caller-check.md](changes/005-caller-check.md) |
 | Secret guardrails | Built; 37 guardrail checks pass on Linux and on the owner's Mac | [changes/002-secret-guardrails.md](changes/002-secret-guardrails.md) |
 | Upstream sync tooling | Built; full cycle tested against a simulated upstream release with conflicts | [SYNC.md](SYNC.md), `scripts/sync-upstream.sh`, `/sync-upstream` |
 | CI (`ci.yml`) | Switched off on GitHub, checks run locally only (owner's choice, 22 Dec 2026). Last run, on `7122745`: secret scan, Linux guardrail tests, server tests and typecheck passed; the macOS job never got a machine. Turn back on with `gh workflow enable ci.yml` | `.github/workflows/ci.yml` |
@@ -32,6 +33,7 @@ Commit history on `main`: upstream `4e0aa20` (v1.0.3) → `a20616e` barge-in →
 
 - **Telnyx for everything** (owner's choice, 22 Dec 2026): OpenAI shut down the interface upstream uses, and one account is simpler. Calls are in English only.
 - **Stay on ngrok's free plan, tunnel only during calls.** Cloudflare's named tunnel is also free but needs a domain, and its domain-free variant is meant for testing.
+- **Caller check with levels** (owner's design, 22 Dec 2026): no check for public news, short for private news, full for instructions, short again for 4 hours after a full check. The voice model runs locally: Microsoft's and Amazon's services for this have shut down.
 - **Upstream's OpenAI, Kokoro and Twilio code stays**, unused by default, to keep merges small.
 
 - **Merge, not rebase, for upstream syncs.** The fork is public and installed from `main`, and rebasing would need force-pushes.
@@ -46,10 +48,12 @@ Commit history on `main`: upstream `4e0aa20` (v1.0.3) → `a20616e` barge-in →
 
 ## Open items
 
-- [ ] Set up Telnyx and ngrok ([SETUP.md](SETUP.md)), then one real call: run the manual checklists in changes/001, 003 and 004, including a car or speakerphone. Tune `CALLME_BARGE_IN_MIN_SPEECH_MS` / `CALLME_BARGE_IN_ENERGY` if needed.
+- [ ] Set up Telnyx and ngrok ([SETUP.md](SETUP.md)), then one real call: run the manual checklists in changes/001, 003, 004 and 005, including a car or speakerphone. Tune `CALLME_BARGE_IN_MIN_SPEECH_MS` / `CALLME_BARGE_IN_ENERGY` if needed.
 - [ ] Optional: enable Issues on the fork, so the weekly watch opens an issue instead of failing.
 - [ ] Optional: offer barge-in upstream as a pull request. Only with the owner's go-ahead: it's public and under their name.
 - [ ] Not yet done: the planned email-watcher scheduled task and the "Jarvis inbox" worker that use this plugin live outside this repo.
+- [ ] Set up the caller check ([SETUP.md](SETUP.md), step 5), record voiceprints, and tune `CALLME_VOICE_THRESHOLD`.
+- [ ] Optional: a hook that blocks Claude's other tools while an unverified caller is on the line. Now Claude is only told not to act.
 
 ## Security review (22 Dec 2026)
 
@@ -59,7 +63,7 @@ Commit history on `main`: upstream `4e0aa20` (v1.0.3) → `a20616e` barge-in →
 
 Not reviewed yet:
 
-1. **Prompt injection through calls:** caller transcripts reach Claude as tool results. Someone else answering the phone, or audio played into the call, could instruct Claude. Check the wording in `index.ts` tool results and `skills/phone-input/SKILL.md`.
+1. **Prompt injection through calls** (reduced by change 005, not solved): caller transcripts reach Claude as tool results. Someone else answering the phone, or audio played into the call, could instruct Claude. Check the wording in `index.ts` tool results and `skills/phone-input/SKILL.md`.
 2. **Fork guardrail gaps to probe:**
    - `scripts/claude-guard.ts` parses shell commands with regexes. Try `sh -c`, aliases, env vars, `git -C`, here-docs and `eval` that could hide `--no-verify` or `core.hooksPath`. Files aren't scanned until commit.
    - `scripts/secret-patterns.txt` may miss key formats: Telnyx v1, Twilio auth tokens (32 hex with no prefix).

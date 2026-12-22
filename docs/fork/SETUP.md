@@ -45,7 +45,19 @@ Optional: `CALLME_TTS_VOICE` (default `aws.Polly.Gregory-Neural`; `aws.Polly.Dan
 
 Restart Claude Code and ask Claude to call you.
 
+## 5. Caller check (recommended)
+
+Makes sure it's you before Claude shares something private or takes instructions. How it works: [005-caller-check.md](changes/005-caller-check.md).
+
+1. In a terminal, from this repo: `cd server && bun run security setup`. It downloads the voice model (about 30 MB) and shows a key to enter in Google Authenticator.
+2. Optional: add `"CALLME_USER_NAME": "your first name"` to the `env` block from step 3.
+3. In a new Claude Code session, say "record my voice for handset". Answer the call and read out the authenticator code, then answer the questions.
+4. Repeat for each situation, such as `headset` and `car`. Don't look up the code while driving: park first.
+
+`bun run security status` shows what is set up, `bun run security remove car` deletes a voiceprint. If you lose the authenticator: `bun run security setup --replace`.
+
 ## Where your data goes
 
 Telnyx receives the call audio, what Claude says and what you say. It runs Deepgram transcription itself and passes the text Claude speaks to Amazon Polly. ngrok carries the call audio between Telnyx and your machine.
+Voiceprints and the authenticator key stay on your machine, in `~/.callme`. The voice comparison runs locally.
 Transcripts also appear in the local debug log (`claude --debug`).

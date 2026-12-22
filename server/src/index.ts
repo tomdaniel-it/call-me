@@ -16,6 +16,10 @@ import { startNgrok, stopNgrok } from './ngrok.js';
 import { CallTunnel } from './call-tunnel.js';
 import { ensureKokoroRunning } from './providers/tts-kokoro.js';
 import { loadProviderConfig } from './providers/index.js';
+import { CallerCheck, PURPOSES, loadCallerCheckSettings, parsePurpose } from './caller-check.js';
+import { SecurityStore } from './security-store.js';
+import { SherpaVoiceModel } from './voice-id.js';
+import { PURPOSE_HELP, STEP_UP_HELP, describeClearance, enrollVoiceTool, parseLabel } from './caller-check-tools.js';
 
 async function main() {
   // Get port for HTTP server (default 0 = ephemeral, OS picks free port)
@@ -44,6 +48,12 @@ async function main() {
     console.error('Configuration error:', error instanceof Error ? error.message : error);
     process.exit(1);
   }
+
+  // Who answered the phone? Inactive until a voiceprint or authenticator is set up
+  const securityStore = new SecurityStore();
+  serverConfig.callerCheck = new CallerCheck(
+    securityStore, new SherpaVoiceModel(securityStore.dir), loadCallerCheckSettings()
+  );
 
   // Create call manager and bind HTTP server FIRST (before ngrok)
   const callManager = new CallManager(serverConfig);
@@ -86,6 +96,7 @@ async function main() {
                 type: 'string',
                 description: 'What you want to say to the user. Be natural and conversational.',
               },
+              purpose: { type: 'string', enum: [...PURPOSES], description: PURPOSE_HELP },
             },
             required: ['message'],
           },
@@ -98,6 +109,7 @@ async function main() {
             properties: {
               call_id: { type: 'string', description: 'The call ID from initiate_call' },
               message: { type: 'string', description: 'Your follow-up message' },
+              purpose: { type: 'string', enum: [...PURPOSES], description: STEP_UP_HELP },
             },
             required: ['call_id', 'message'],
           },
@@ -110,6 +122,7 @@ async function main() {
             properties: {
               call_id: { type: 'string', description: 'The call ID from initiate_call' },
               message: { type: 'string', description: 'What to say to the user' },
+              purpose: { type: 'string', enum: [...PURPOSES], description: STEP_UP_HELP },
             },
             required: ['call_id', 'message'],
           },
@@ -126,6 +139,7 @@ async function main() {
             required: ['call_id', 'message'],
           },
         },
+        enrollVoiceTool,
       ],
     };
   });
@@ -134,29 +148,29 @@ async function main() {
   mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
       if (request.params.name === 'initiate_call') {
-        const { message } = request.params.arguments as { message: string };
-        const result = await callManager.initiateCall(message);
+        const { message, purpose } = request.params.arguments as { message: string; purpose?: string };
+        const result = await callManager.initiateCall(message, parsePurpose(purpose));
 
         return {
           content: [{
             type: 'text',
-            text: `Call initiated successfully.\n\nCall ID: ${result.callId}\n\nUser's response:\n${result.response}${describeInterruption(result.interruption)}\n\nUse continue_call to ask follow-ups or end_call to hang up.`,
+            text: `Call initiated successfully.\n\nCall ID: ${result.callId}\n\nUser's response:\n${result.response}${describeInterruption(result.interruption)}${describeClearance(callManager.clearance(result.callId))}\n\nUse continue_call to ask follow-ups or end_call to hang up.`,
           }],
         };
       }
 
       if (request.params.name === 'continue_call') {
-        const { call_id, message } = request.params.arguments as { call_id: string; message: string };
-        const { response, interruption } = await callManager.continueCall(call_id, message);
+        const { call_id, message, purpose } = request.params.arguments as { call_id: string; message: string; purpose?: string };
+        const { response, interruption } = await callManager.continueCall(call_id, message, purpose ? parsePurpose(purpose) : undefined);
 
         return {
-          content: [{ type: 'text', text: `User's response:\n${response}${describeInterruption(interruption)}` }],
+          content: [{ type: 'text', text: `User's response:\n${response}${describeInterruption(interruption)}${describeClearance(callManager.clearance(call_id))}` }],
         };
       }
 
       if (request.params.name === 'speak_to_user') {
-        const { call_id, message } = request.params.arguments as { call_id: string; message: string };
-        const { interruption } = await callManager.speakOnly(call_id, message);
+        const { call_id, message, purpose } = request.params.arguments as { call_id: string; message: string; purpose?: string };
+        const { interruption } = await callManager.speakOnly(call_id, message, purpose ? parsePurpose(purpose) : undefined);
 
         return {
           content: [{
@@ -176,6 +190,18 @@ async function main() {
 
         return {
           content: [{ type: 'text', text: `Call ended. Duration: ${durationSeconds}s` }],
+        };
+      }
+
+      if (request.params.name === 'enroll_voice') {
+        const label = parseLabel((request.params.arguments as { label?: unknown } | undefined)?.label);
+        const { seconds, consistency } = await callManager.enrollVoice(label);
+
+        return {
+          content: [{
+            type: 'text',
+            text: `Voiceprint "${label}" saved from ${Math.round(seconds)}s of speech (consistency ${consistency.toFixed(2)}).`,
+          }],
         };
       }
 

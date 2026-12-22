@@ -66,6 +66,7 @@ cd server && bunx -p typescript tsc --noEmit --target es2022 --module esnext \
 - `server/src/phone-call.ts`: call manager (webhooks, media stream, speak/listen)
 - `server/src/turn-taking.ts`: fork-only; barge-in detection, transcript inbox, echo filter
 - `server/src/call-tunnel.ts`: fork-only; opens the ngrok tunnel only during calls
+- `server/src/caller-check.ts`: fork-only; verifies who answered (voice in `voice-id.ts`, authenticator codes in `totp.ts`, storage in `security-store.ts`)
 - `server/src/providers/`: phone (Telnyx/Twilio), speech-to-text and text-to-speech (Telnyx by default; upstream's OpenAI/Kokoro still there)
 - `skills/phone-input/SKILL.md`: tells Claude how to use the call tools
 - `docs/fork/`: everything about how this fork differs from upstream and how to sync it

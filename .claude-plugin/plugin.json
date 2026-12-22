@@ -1,6 +1,6 @@
 {
   "name": "callme",
-  "version": "1.0.3-fork.2",
+  "version": "1.0.3-fork.3",
   "description": "Claude calls you on the phone when it needs your input or wants to report progress",
   "author": {
     "name": "ZeframLou",
@@ -35,7 +35,12 @@
         "CALLME_BARGE_IN_MIN_SPEECH_MS": "${CALLME_BARGE_IN_MIN_SPEECH_MS:-250}",
         "CALLME_BARGE_IN_ENERGY": "${CALLME_BARGE_IN_ENERGY:-900}",
         "CALLME_STT_VAD_THRESHOLD": "${CALLME_STT_VAD_THRESHOLD:-0.5}",
-        "CALLME_TTS_WORDS_PER_SECOND": "${CALLME_TTS_WORDS_PER_SECOND:-2.6}"
+        "CALLME_TTS_WORDS_PER_SECOND": "${CALLME_TTS_WORDS_PER_SECOND:-2.6}",
+        "CALLME_CALLER_CHECK": "${CALLME_CALLER_CHECK:-on}",
+        "CALLME_USER_NAME": "${CALLME_USER_NAME:-}",
+        "CALLME_VOICE_THRESHOLD": "${CALLME_VOICE_THRESHOLD:-0.6}",
+        "CALLME_FULL_CHECK_HOURS": "${CALLME_FULL_CHECK_HOURS:-4}",
+        "CALLME_DATA_DIR": "${CALLME_DATA_DIR:-}"
       }
     }
   }

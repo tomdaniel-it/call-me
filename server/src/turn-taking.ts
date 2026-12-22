@@ -73,6 +73,13 @@ export function muLawRms(buf: Buffer): number {
   return Math.sqrt(sum / buf.length);
 }
 
+/** Mu-law to float samples between -1 and 1. */
+export function decodeMuLaw(buf: Buffer): Float32Array {
+  const samples = new Float32Array(buf.length);
+  for (let i = 0; i < buf.length; i++) samples[i] = MULAW_DECODE[buf[i]] / 32768;
+  return samples;
+}
+
 /** Duration in ms of a mu-law buffer at 8 kHz (1 byte per sample). */
 export function muLawDurationMs(buf: Buffer): number {
   return buf.length / 8;
@@ -285,6 +292,19 @@ export class TranscriptInbox {
       };
       this.tryResolve();
     });
+  }
+
+  /** Take everything queued without waiting, so Claude never sees it. */
+  drain(): string[] {
+    const texts = this.queue;
+    this.queue = [];
+    return texts;
+  }
+
+  /** Put drained words back in front of anything said since. */
+  restore(texts: string[]): void {
+    this.queue.unshift(...texts);
+    this.tryResolve();
   }
 
   /** Cancel a pending wait (e.g. hang-up). */
