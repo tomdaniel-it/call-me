@@ -21,6 +21,7 @@ Because the fork is public and will hold settings for phone and speech providers
 | Telnyx speech | Built; replaces OpenAI. Tested against a fake of Telnyx's API built from its docs; **never used with a real Telnyx key** | [changes/003-telnyx-speech.md](changes/003-telnyx-speech.md) |
 | Call security | Built; 55 server tests pass in total. **Never tested on a real call** | [changes/004-call-security.md](changes/004-call-security.md) |
 | Caller check | Built: voice, authenticator codes, three levels. Tested in simulated calls, and the voice model with synthetic voices. **Never tested on a real call; the pass mark is not tuned** | [changes/005-caller-check.md](changes/005-caller-check.md) |
+| Automatic calls | Off: upstream's `Stop` hook is removed for now | [changes/006-no-automatic-calls.md](changes/006-no-automatic-calls.md) |
 | Secret guardrails | Built; 37 guardrail checks pass on Linux and on the owner's Mac | [changes/002-secret-guardrails.md](changes/002-secret-guardrails.md) |
 | Upstream sync tooling | Built; full cycle tested against a simulated upstream release with conflicts | [SYNC.md](SYNC.md), `scripts/sync-upstream.sh`, `/sync-upstream` |
 | CI (`ci.yml`) | Switched off on GitHub, checks run locally only (owner's choice, 22 Dec 2026). Last run, on `7122745`: secret scan, Linux guardrail tests, server tests and typecheck passed; the macOS job never got a machine. Turn back on with `gh workflow enable ci.yml` | `.github/workflows/ci.yml` |
@@ -54,6 +55,7 @@ Commit history on `main`: upstream `4e0aa20` (v1.0.3) → `a20616e` barge-in →
 - [ ] Not yet done: the planned email-watcher scheduled task and the "Jarvis inbox" worker that use this plugin live outside this repo.
 - [ ] Set up the caller check ([SETUP.md](SETUP.md), step 5), record voiceprints, and tune `CALLME_VOICE_THRESHOLD`.
 - [ ] Optional: a hook that blocks Claude's other tools while an unverified caller is on the line. Now Claude is only told not to act.
+- [ ] Decide when Claude may call without being asked (for example not when the owner is at home), then add a hook for that. See change 006.
 
 ## Security review (22 Dec 2026)
 
