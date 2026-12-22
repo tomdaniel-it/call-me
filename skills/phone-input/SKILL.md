@@ -92,6 +92,17 @@ End an active call with a closing message.
 7. end_call: "Perfect! I'll implement the new payment methods. Talk soon!"
 ```
 
+## Interruptions (barge-in)
+
+The user can talk over you. When they do, your audio stops and the tool result for `initiate_call`,
+`continue_call` or `speak_to_user` contains a note like
+`[The user interrupted you after about 2.1s. They heard roughly "..." ...]`.
+
+- Respond to what they said. Do not repeat the whole message they cut off.
+- If they only heard the start, give the key point first, in one sentence.
+- After an interrupted `speak_to_user`, call `continue_call` to hear what they said.
+- Keep messages short: one or two sentences per turn makes interruptions rare.
+
 ## Best Practices
 
 1. **Be conversational** - Talk naturally, like a real conversation

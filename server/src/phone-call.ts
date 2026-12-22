@@ -14,6 +14,27 @@ import {
   generateWebSocketToken,
   validateWebSocketToken,
 } from './webhook-security.js';
+import {
+  BargeInDetector,
+  TranscriptInbox,
+  estimateHeardText,
+  loadBargeInSettings,
+  type BargeInSettings,
+  type Interruption,
+} from './turn-taking.js';
+
+/** Audio Claude is currently playing to the caller */
+interface PlaybackState {
+  text: string;
+  interruptible: boolean;
+  aborted: boolean;
+  msSent: number;
+  totalMs: number | null;   // known for pre-generated audio, null while streaming
+  firstChunkAt: number | null;
+}
+
+/** How long after Claude stops talking a caller utterance may still be echo */
+const ECHO_WINDOW_MS = 1000;
 
 interface CallState {
   callId: string;
@@ -27,6 +48,10 @@ interface CallState {
   startTime: number;
   hungUp: boolean;
   sttSession: RealtimeSTTSession | null;
+  inbox: TranscriptInbox;          // every finished caller utterance, nothing dropped
+  bargeIn: BargeInDetector;        // detects the caller talking over Claude
+  playback: PlaybackState | null;  // audio playing right now
+  lastPlayback: { text: string; endedAt: number } | null;
 }
 
 export interface ServerConfig {
@@ -37,6 +62,7 @@ export interface ServerConfig {
   providers: ProviderRegistry;
   providerConfig: ProviderConfig;  // For webhook signature verification
   transcriptTimeoutMs: number;
+  bargeIn: BargeInSettings;
 }
 
 export function loadServerConfig(publicUrl: string): ServerConfig {
@@ -64,6 +90,7 @@ export function loadServerConfig(publicUrl: string): ServerConfig {
     providers,
     providerConfig,
     transcriptTimeoutMs,
+    bargeIn: loadBargeInSettings(),
   };
 }
 
@@ -195,6 +222,7 @@ export class CallManager {
           const audioData = this.extractInboundAudio(msgBuffer);
           if (audioData) {
             audioState.sttSession.sendAudio(audioData);
+            audioState.bargeIn.inboundAudio(audioData);
           }
         }
       });
@@ -435,11 +463,15 @@ export class CallManager {
     }
   }
 
-  async initiateCall(message: string): Promise<{ callId: string; response: string }> {
+  async initiateCall(
+    message: string
+  ): Promise<{ callId: string; response: string; interruption: Interruption | null }> {
     const callId = `call-${++this.currentCallId}-${Date.now()}`;
 
     // Create realtime transcription session via provider
     const sttSession = this.config.providers.stt.createSession();
+    const inbox = new TranscriptInbox();
+    const bargeIn = new BargeInDetector(this.config.bargeIn);
     await sttSession.connect();
     console.error(`[${callId}] STT session connected`);
 
@@ -458,7 +490,26 @@ export class CallManager {
       startTime: Date.now(),
       hungUp: false,
       sttSession,
+      inbox,
+      bargeIn,
+      playback: null,
+      lastPlayback: null,
     };
+
+    // Turn-taking: keep every utterance, and let the caller cut Claude off
+    sttSession.onSpeechStarted(() => {
+      state.inbox.speechStarted(this.overlappingPlaybackText(state));
+      state.bargeIn.vadSpeechStarted();
+    });
+    sttSession.onSpeechStopped(() => {
+      state.inbox.speechStopped();
+      state.bargeIn.vadSpeechStopped();
+    });
+    sttSession.onTranscript((transcript) => {
+      if (!state.inbox.push(transcript)) {
+        console.error(`[${callId}] Ignored transcript (echo of Claude's own voice?): ${transcript}`);
+      }
+    });
 
     this.activeCalls.set(callId, state);
 
@@ -483,12 +534,12 @@ export class CallManager {
 
       // Send the pre-generated audio and listen for response
       const audioData = await ttsPromise;
-      await this.sendPreGeneratedAudio(state, audioData);
+      const interruption = await this.sendPreGeneratedAudio(state, message, audioData);
       const response = await this.listen(state);
       state.conversationHistory.push({ speaker: 'claude', message });
       state.conversationHistory.push({ speaker: 'user', message: response });
 
-      return { callId, response };
+      return { callId, response, interruption };
     } catch (error) {
       state.sttSession?.close();
       this.activeCalls.delete(callId);
@@ -496,30 +547,36 @@ export class CallManager {
     }
   }
 
-  async continueCall(callId: string, message: string): Promise<string> {
+  async continueCall(
+    callId: string,
+    message: string
+  ): Promise<{ response: string; interruption: Interruption | null }> {
     const state = this.activeCalls.get(callId);
     if (!state) throw new Error(`No active call: ${callId}`);
 
-    const response = await this.speakAndListen(state, message);
+    const { response, interruption } = await this.speakAndListen(state, message);
     state.conversationHistory.push({ speaker: 'claude', message });
     state.conversationHistory.push({ speaker: 'user', message: response });
 
-    return response;
+    return { response, interruption };
   }
 
-  async speakOnly(callId: string, message: string): Promise<void> {
+  async speakOnly(callId: string, message: string): Promise<{ interruption: Interruption | null }> {
     const state = this.activeCalls.get(callId);
     if (!state) throw new Error(`No active call: ${callId}`);
 
-    await this.speak(state, message);
+    const interruption = await this.speak(state, message);
     state.conversationHistory.push({ speaker: 'claude', message });
+    return { interruption };
   }
 
   async endCall(callId: string, message: string): Promise<{ durationSeconds: number }> {
     const state = this.activeCalls.get(callId);
     if (!state) throw new Error(`No active call: ${callId}`);
 
-    await this.speak(state, message);
+    // Goodbyes are not interruptible: hanging up mid-sentence feels broken
+    await this.speak(state, message, false);
+    state.inbox.cancelWait();
 
     // Wait for audio to finish playing before hanging up (prevent cutoff)
     await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -592,45 +649,148 @@ export class CallManager {
     state.ws.send(JSON.stringify(message));
   }
 
-  private async sendPreGeneratedAudio(state: CallState, muLawData: Buffer): Promise<void> {
-    console.error(`[${state.callId}] Sending pre-generated audio...`);
-    const chunkSize = 160;  // 20ms at 8kHz
-    for (let i = 0; i < muLawData.length; i += chunkSize) {
-      this.sendMediaChunk(state, muLawData.subarray(i, i + chunkSize));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+  /**
+   * Tell the phone provider to drop any audio it has buffered (Twilio and
+   * Telnyx both support a "clear" frame on bidirectional streams).
+   */
+  private sendClear(state: CallState): void {
+    if (state.ws?.readyState !== WebSocket.OPEN) return;
+    const message: Record<string, unknown> = { event: 'clear' };
+    if (state.streamSid) {
+      message.streamSid = state.streamSid;
     }
-    // Small delay to ensure audio finishes playing before listening
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    console.error(`[${state.callId}] Audio sent`);
+    state.ws.send(JSON.stringify(message));
   }
 
-  private async speakAndListen(state: CallState, text: string): Promise<string> {
-    await this.speak(state, text);
-    return await this.listen(state);
+  /** Text Claude is saying now, or said a moment ago (for the echo filter) */
+  private overlappingPlaybackText(state: CallState): string | null {
+    if (state.playback) return state.playback.text;
+    if (state.lastPlayback && Date.now() - state.lastPlayback.endedAt < ECHO_WINDOW_MS) {
+      return state.lastPlayback.text;
+    }
+    return null;
   }
 
-  private async speak(state: CallState, text: string): Promise<void> {
+  private beginPlayback(
+    state: CallState,
+    text: string,
+    interruptible: boolean,
+    totalMs: number | null
+  ): PlaybackState {
+    const playback: PlaybackState = {
+      text,
+      interruptible,
+      aborted: false,
+      msSent: 0,
+      totalMs,
+      firstChunkAt: null,
+    };
+    state.playback = playback;
+    if (interruptible) {
+      state.bargeIn.arm(() => this.interruptPlayback(state, playback));
+    }
+    return playback;
+  }
+
+  private interruptPlayback(state: CallState, playback: PlaybackState): void {
+    if (playback.aborted || state.playback !== playback) return;
+    playback.aborted = true;
+    this.sendClear(state);
+    console.error(`[${state.callId}] Barge-in: caller interrupted after ${(playback.msSent / 1000).toFixed(1)}s`);
+  }
+
+  /** Finish a playback; returns what the caller heard if they cut it off */
+  private endPlayback(state: CallState, playback: PlaybackState): Interruption | null {
+    state.bargeIn.disarm();
+    if (state.playback === playback) state.playback = null;
+    state.lastPlayback = { text: playback.text, endedAt: Date.now() };
+    if (!playback.aborted) return null;
+    // Audio is paced in real time, so wall-clock since the first chunk is the
+    // best estimate of what actually reached the caller's ear.
+    const playedMs = playback.firstChunkAt
+      ? Math.min(playback.msSent, Date.now() - playback.firstChunkAt)
+      : 0;
+    return {
+      heardText: estimateHeardText(playback.text, playedMs, playback.totalMs, this.config.bargeIn.wordsPerSecond),
+      playedSeconds: playedMs / 1000,
+    };
+  }
+
+  /** Send one 20ms chunk as part of a playback; false once interrupted */
+  private async playChunk(state: CallState, playback: PlaybackState, chunk: Buffer): Promise<boolean> {
+    if (playback.aborted || state.hungUp) return false;
+    this.sendMediaChunk(state, chunk);
+    if (playback.firstChunkAt === null) playback.firstChunkAt = Date.now();
+    playback.msSent += chunk.length / 8;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return !playback.aborted;
+  }
+
+  private async sendPreGeneratedAudio(
+    state: CallState,
+    text: string,
+    muLawData: Buffer
+  ): Promise<Interruption | null> {
+    console.error(`[${state.callId}] Sending pre-generated audio...`);
+    const playback = this.beginPlayback(state, text, true, muLawData.length / 8);
+    let interruption: Interruption | null = null;
+    try {
+      const chunkSize = 160;  // 20ms at 8kHz
+      for (let i = 0; i < muLawData.length; i += chunkSize) {
+        if (!(await this.playChunk(state, playback, muLawData.subarray(i, i + chunkSize)))) break;
+      }
+      if (!playback.aborted) {
+        // Small delay to ensure audio finishes playing before listening
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    } finally {
+      interruption = this.endPlayback(state, playback);
+    }
+    console.error(`[${state.callId}] Audio ${interruption ? 'interrupted' : 'sent'}`);
+    return interruption;
+  }
+
+  private async speakAndListen(
+    state: CallState,
+    text: string
+  ): Promise<{ response: string; interruption: Interruption | null }> {
+    const interruption = await this.speak(state, text);
+    const response = await this.listen(state);
+    return { response, interruption };
+  }
+
+  private async speak(state: CallState, text: string, interruptible = true): Promise<Interruption | null> {
     console.error(`[${state.callId}] Speaking: ${text.substring(0, 50)}...`);
 
     const tts = this.config.providers.tts;
+    let interruption: Interruption | null = null;
 
     // Use streaming if available for lower latency
     if (tts.synthesizeStream) {
-      await this.speakStreaming(state, text, tts.synthesizeStream.bind(tts));
+      const playback = this.beginPlayback(state, text, interruptible, null);
+      try {
+        await this.speakStreaming(state, playback, tts.synthesizeStream.bind(tts));
+      } finally {
+        interruption = this.endPlayback(state, playback);
+      }
     } else {
       const pcmData = await tts.synthesize(text);
-      await this.sendAudio(state, pcmData);
+      interruption = await this.sendAudio(state, text, pcmData, interruptible);
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    console.error(`[${state.callId}] Speaking done`);
+    if (!interruption) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    console.error(`[${state.callId}] Speaking ${interruption ? 'interrupted' : 'done'}`);
+    return interruption;
   }
 
   private async speakStreaming(
     state: CallState,
-    text: string,
+    playback: PlaybackState,
     synthesizeStream: (text: string) => AsyncGenerator<Buffer>
   ): Promise<void> {
+    const text = playback.text;
     let pendingPcm = Buffer.alloc(0);
     let pendingMuLaw = Buffer.alloc(0);
     const OUTPUT_CHUNK_SIZE = 160; // 20ms at 8kHz
@@ -646,13 +806,15 @@ export class CallManager {
     // Helper to drain and send buffered mu-law audio in chunks
     const drainBuffer = async () => {
       while (pendingMuLaw.length >= OUTPUT_CHUNK_SIZE) {
-        this.sendMediaChunk(state, pendingMuLaw.subarray(0, OUTPUT_CHUNK_SIZE));
+        const chunk = pendingMuLaw.subarray(0, OUTPUT_CHUNK_SIZE);
         pendingMuLaw = pendingMuLaw.subarray(OUTPUT_CHUNK_SIZE);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (!(await this.playChunk(state, playback, chunk))) return;
       }
     };
 
     for await (const chunk of synthesizeStream(text)) {
+      // Caller cut in: leaving the loop also stops the TTS download
+      if (playback.aborted || state.hungUp) break;
       pendingPcm = Buffer.concat([pendingPcm, chunk]);
 
       const completeUnits = Math.floor(pendingPcm.length / SAMPLES_PER_RESAMPLE);
@@ -675,24 +837,37 @@ export class CallManager {
       }
     }
 
+    if (playback.aborted || state.hungUp) return;
+
     // Send remaining audio (including any buffered audio for short messages)
     await drainBuffer();
 
     // Send any final partial chunk
-    if (pendingMuLaw.length > 0) {
-      this.sendMediaChunk(state, pendingMuLaw);
+    if (pendingMuLaw.length > 0 && !playback.aborted) {
+      await this.playChunk(state, playback, pendingMuLaw);
     }
   }
 
-  private async sendAudio(state: CallState, pcmData: Buffer): Promise<void> {
+  private async sendAudio(
+    state: CallState,
+    text: string,
+    pcmData: Buffer,
+    interruptible: boolean
+  ): Promise<Interruption | null> {
     const resampledPcm = this.resample24kTo8k(pcmData);
     const muLawData = this.pcmToMuLaw(resampledPcm);
 
-    const chunkSize = 160;
-    for (let i = 0; i < muLawData.length; i += chunkSize) {
-      this.sendMediaChunk(state, muLawData.subarray(i, i + chunkSize));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    const playback = this.beginPlayback(state, text, interruptible, muLawData.length / 8);
+    let interruption: Interruption | null = null;
+    try {
+      const chunkSize = 160;
+      for (let i = 0; i < muLawData.length; i += chunkSize) {
+        if (!(await this.playChunk(state, playback, muLawData.subarray(i, i + chunkSize)))) break;
+      }
+    } finally {
+      interruption = this.endPlayback(state, playback);
     }
+    return interruption;
   }
 
   private async listen(state: CallState): Promise<string> {
@@ -702,11 +877,18 @@ export class CallManager {
       throw new Error('STT session not available');
     }
 
-    // Race between getting a transcript and detecting hangup
-    const transcript = await Promise.race([
-      state.sttSession.waitForTranscript(this.config.transcriptTimeoutMs),
-      this.waitForHangup(state),
-    ]);
+    // Race between getting a transcript and detecting hangup. The inbox also
+    // returns anything said while Claude was speaking or thinking.
+    let transcript: string;
+    try {
+      transcript = await Promise.race([
+        state.inbox.waitForUtterance(this.config.transcriptTimeoutMs),
+        this.waitForHangup(state),
+      ]);
+    } catch (error) {
+      state.inbox.cancelWait();
+      throw error;
+    }
 
     if (state.hungUp) {
       throw new Error('Call was hung up by user');

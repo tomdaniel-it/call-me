@@ -65,15 +65,23 @@ export class OpenAITTSProvider implements TTSProvider {
     }
 
     const reader = body.getReader();
+    let finished = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          finished = true;
+          break;
+        }
         if (value) {
           yield Buffer.from(value);
         }
       }
     } finally {
+      // Consumer stopped early (caller interrupted): stop downloading audio
+      if (!finished) {
+        await reader.cancel().catch(() => {});
+      }
       reader.releaseLock();
     }
   }

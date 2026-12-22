@@ -89,6 +89,22 @@ export interface RealtimeSTTSession {
   onPartial(callback: (partial: string) => void): void;
 
   /**
+   * Called for EVERY completed transcript, whether or not someone is waiting
+   * (used for barge-in so words spoken over Claude are not lost)
+   */
+  onTranscript(callback: (transcript: string) => void): void;
+
+  /**
+   * Called when voice activity detection hears the caller start talking
+   */
+  onSpeechStarted(callback: () => void): void;
+
+  /**
+   * Called when voice activity detection hears the caller stop talking
+   */
+  onSpeechStopped(callback: () => void): void;
+
+  /**
    * Close the session
    */
   close(): void;
@@ -104,6 +120,8 @@ export interface STTConfig {
   apiUrl?: string;
   model?: string;
   silenceDurationMs?: number;
+  /** Server VAD sensitivity 0..1 (higher = needs louder/clearer speech) */
+  vadThreshold?: number;
 }
 
 /**

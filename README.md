@@ -1,3 +1,9 @@
+> **Fork of [ZeframLou/call-me](https://github.com/ZeframLou/call-me)** maintained by [@tomdaniel-it](https://github.com/tomdaniel-it).
+> Adds **barge-in**: talk over Claude to interrupt it mid-sentence, and nothing you say gets lost.
+> Install this fork with `/plugin marketplace add tomdaniel-it/call-me` then `/plugin install callme@callme-fork`.
+> What differs from upstream, and how the fork is kept in sync: [docs/fork](docs/fork/README.md).
+> The rest of this README is upstream's and is kept unchanged to make syncing easy.
+
 # CallMe
 
 **Minimal plugin that lets Claude Code call you on the phone.**

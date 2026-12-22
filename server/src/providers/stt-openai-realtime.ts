@@ -15,6 +15,7 @@ export class OpenAIRealtimeSTTProvider implements RealtimeSTTProvider {
   private apiKey: string | null = null;
   private model: string = 'gpt-4o-transcribe';
   private silenceDurationMs: number = 800;
+  private vadThreshold: number = 0.5;
 
   initialize(config: STTConfig): void {
     if (!config.apiKey) {
@@ -23,12 +24,14 @@ export class OpenAIRealtimeSTTProvider implements RealtimeSTTProvider {
     this.apiKey = config.apiKey;
     this.model = config.model || 'gpt-4o-transcribe';
     this.silenceDurationMs = config.silenceDurationMs || 800;
-    console.error(`STT provider: OpenAI Realtime (${this.model}, silence: ${this.silenceDurationMs}ms)`);
+    const t = config.vadThreshold;
+    this.vadThreshold = t !== undefined && Number.isFinite(t) && t > 0 && t < 1 ? t : 0.5;
+    console.error(`STT provider: OpenAI Realtime (${this.model}, silence: ${this.silenceDurationMs}ms, vad: ${this.vadThreshold})`);
   }
 
   createSession(): RealtimeSTTSession {
     if (!this.apiKey) throw new Error('OpenAI Realtime STT not initialized');
-    return new OpenAIRealtimeSTTSession(this.apiKey, this.model, this.silenceDurationMs);
+    return new OpenAIRealtimeSTTSession(this.apiKey, this.model, this.silenceDurationMs, this.vadThreshold);
   }
 }
 
@@ -37,19 +40,24 @@ class OpenAIRealtimeSTTSession implements RealtimeSTTSession {
   private apiKey: string;
   private model: string;
   private silenceDurationMs: number;
+  private vadThreshold: number;
   private connected = false;
   private pendingTranscript = '';
   private onTranscriptCallback: ((transcript: string) => void) | null = null;
   private onPartialCallback: ((partial: string) => void) | null = null;
+  private transcriptListeners: Array<(transcript: string) => void> = [];
+  private speechStartedListeners: Array<() => void> = [];
+  private speechStoppedListeners: Array<() => void> = [];
   private closed = false;  // True when intentionally closed
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
   private reconnectDelayMs = 1000;
 
-  constructor(apiKey: string, model: string, silenceDurationMs: number) {
+  constructor(apiKey: string, model: string, silenceDurationMs: number, vadThreshold = 0.5) {
     this.apiKey = apiKey;
     this.model = model;
     this.silenceDurationMs = silenceDurationMs;
+    this.vadThreshold = vadThreshold;
   }
 
   async connect(): Promise<void> {
@@ -84,7 +92,7 @@ class OpenAIRealtimeSTTSession implements RealtimeSTTSession {
             },
             turn_detection: {
               type: 'server_vad',
-              threshold: 0.5,
+              threshold: this.vadThreshold,
               prefix_padding_ms: 300,
               silence_duration_ms: this.silenceDurationMs,
             },
@@ -175,6 +183,7 @@ class OpenAIRealtimeSTTSession implements RealtimeSTTSession {
         console.error(`[RealtimeSTT] Transcript: ${event.transcript}`);
         if (event.transcript) {
           this.onTranscriptCallback?.(event.transcript);
+          for (const l of this.transcriptListeners) l(event.transcript);
         }
         this.pendingTranscript = '';
         break;
@@ -182,10 +191,12 @@ class OpenAIRealtimeSTTSession implements RealtimeSTTSession {
       case 'input_audio_buffer.speech_started':
         console.error('[RealtimeSTT] Speech started');
         this.pendingTranscript = '';
+        for (const l of this.speechStartedListeners) l();
         break;
 
       case 'input_audio_buffer.speech_stopped':
         console.error('[RealtimeSTT] Speech stopped');
+        for (const l of this.speechStoppedListeners) l();
         break;
 
       case 'input_audio_buffer.committed':
@@ -214,6 +225,18 @@ class OpenAIRealtimeSTTSession implements RealtimeSTTSession {
 
   onPartial(callback: (partial: string) => void): void {
     this.onPartialCallback = callback;
+  }
+
+  onTranscript(callback: (transcript: string) => void): void {
+    this.transcriptListeners.push(callback);
+  }
+
+  onSpeechStarted(callback: () => void): void {
+    this.speechStartedListeners.push(callback);
+  }
+
+  onSpeechStopped(callback: () => void): void {
+    this.speechStoppedListeners.push(callback);
   }
 
   async waitForTranscript(timeoutMs: number = 30000): Promise<string> {

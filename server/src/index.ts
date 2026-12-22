@@ -11,6 +11,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { CallManager, loadServerConfig } from './phone-call.js';
+import { describeInterruption } from './turn-taking.js';
 import { startNgrok, stopNgrok } from './ngrok.js';
 import { ensureKokoroRunning } from './providers/tts-kokoro.js';
 import { loadProviderConfig } from './providers/index.js';
@@ -92,7 +93,7 @@ async function main() {
         },
         {
           name: 'continue_call',
-          description: 'Continue an active call with a follow-up message.',
+          description: 'Continue an active call with a follow-up message. The user can interrupt you mid-sentence; if they do, the result says so and includes what they said.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -140,26 +141,33 @@ async function main() {
         return {
           content: [{
             type: 'text',
-            text: `Call initiated successfully.\n\nCall ID: ${result.callId}\n\nUser's response:\n${result.response}\n\nUse continue_call to ask follow-ups or end_call to hang up.`,
+            text: `Call initiated successfully.\n\nCall ID: ${result.callId}\n\nUser's response:\n${result.response}${describeInterruption(result.interruption)}\n\nUse continue_call to ask follow-ups or end_call to hang up.`,
           }],
         };
       }
 
       if (request.params.name === 'continue_call') {
         const { call_id, message } = request.params.arguments as { call_id: string; message: string };
-        const response = await callManager.continueCall(call_id, message);
+        const { response, interruption } = await callManager.continueCall(call_id, message);
 
         return {
-          content: [{ type: 'text', text: `User's response:\n${response}` }],
+          content: [{ type: 'text', text: `User's response:\n${response}${describeInterruption(interruption)}` }],
         };
       }
 
       if (request.params.name === 'speak_to_user') {
         const { call_id, message } = request.params.arguments as { call_id: string; message: string };
-        await callManager.speakOnly(call_id, message);
+        const { interruption } = await callManager.speakOnly(call_id, message);
 
         return {
-          content: [{ type: 'text', text: `Message spoken: "${message}"` }],
+          content: [{
+            type: 'text',
+            text: interruption
+              ? `The user interrupted this message after about ${interruption.playedSeconds.toFixed(1)}s ` +
+                `(they heard roughly "${interruption.heardText}..."). Their words will be returned by your next ` +
+                `continue_call; consider calling continue_call now to hear them.`
+              : `Message spoken: "${message}"`,
+          }],
         };
       }
 

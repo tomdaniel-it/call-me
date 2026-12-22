@@ -1,13 +1,13 @@
 {
-  "name": "callme",
+  "name": "callme-fork",
   "owner": {
-    "name": "ZeframLou"
+    "name": "tomdaniel-it"
   },
   "plugins": [
     {
       "name": "callme",
       "description": "Claude calls you on the phone when it needs your input or wants to report progress",
-      "version": "1.0.3",
+      "version": "1.0.3-fork.1",
       "author": {
         "name": "ZeframLou",
         "url": "https://github.com/ZeframLou"

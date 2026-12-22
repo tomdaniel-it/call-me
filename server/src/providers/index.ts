@@ -40,6 +40,7 @@ export interface ProviderConfig {
   ttsVoice?: string;
   sttModel?: string;
   sttSilenceDurationMs?: number;
+  sttVadThreshold?: number;
 
   // Kokoro TTS (when ttsProvider is 'kokoro')
   kokoroUrl?: string;
@@ -48,6 +49,10 @@ export interface ProviderConfig {
 export function loadProviderConfig(): ProviderConfig {
   const sttSilenceDurationMs = process.env.CALLME_STT_SILENCE_DURATION_MS
     ? parseInt(process.env.CALLME_STT_SILENCE_DURATION_MS, 10)
+    : undefined;
+
+  const sttVadThreshold = process.env.CALLME_STT_VAD_THRESHOLD
+    ? parseFloat(process.env.CALLME_STT_VAD_THRESHOLD)
     : undefined;
 
   // Default to telnyx if not specified
@@ -64,6 +69,7 @@ export function loadProviderConfig(): ProviderConfig {
     openaiApiKey: process.env.CALLME_OPENAI_API_KEY || '',
     ttsVoice: process.env.CALLME_TTS_VOICE || undefined,
     sttModel: process.env.CALLME_STT_MODEL || 'gpt-4o-transcribe',
+    sttVadThreshold,
     sttSilenceDurationMs,
     kokoroUrl: process.env.CALLME_KOKORO_URL,
   };
@@ -111,6 +117,7 @@ export function createSTTProvider(config: ProviderConfig): RealtimeSTTProvider {
     apiKey: config.openaiApiKey,
     model: config.sttModel,
     silenceDurationMs: config.sttSilenceDurationMs,
+    vadThreshold: config.sttVadThreshold,
   });
   return provider;
 }
