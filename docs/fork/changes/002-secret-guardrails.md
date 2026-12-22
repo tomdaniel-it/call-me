@@ -26,14 +26,14 @@ This repository is public, so secrets and personal data must never land in it. S
   - doesn't check file edits or other commands (owner's choice, since `1.0.3-fork.2`): those prompts fired on harmless commands, and secrets are caught at commit and push anyway. The guard's `write` mode still exists and is tested, but `.claude/settings.json` no longer calls it
   - fails closed if bun is missing
 - `.gitignore`: fork section with all of the above.
-- `.github/workflows/ci.yml`:
+- `.github/workflows/ci.yml` (switched off on GitHub since 22 Dec 2026, checks run locally only). When on, it:
   - scans every tracked file and every fork commit
   - runs `scripts/test-guardrails.sh` on Linux and macOS
   - runs the server tests and the typecheck
 - `.github/workflows/upstream-watch.yml`: weekly issue when upstream has new commits, listing files both sides changed.
 - `CLAUDE.md`, `docs/fork/`, `scripts/sync-upstream.sh`, `.claude/commands/sync-upstream.md`: the documentation and update process.
 
-Limits: local git hooks can be skipped by someone typing `--no-verify` in their own terminal. That's why CI scans every pushed commit. GitHub's own Push Protection, enabled in the repo settings, blocks known key formats server-side before they are accepted.
+Limits: local git hooks can be skipped by someone typing `--no-verify` in their own terminal. With CI off, nothing scans those commits with our own patterns. GitHub's own Push Protection, enabled in the repo settings, blocks known key formats server-side before they are accepted.
 
 ## Files touched
 

@@ -23,7 +23,7 @@ These guardrails enforce it, and must never be bypassed or weakened:
 | `.githooks/pre-commit` | Runs `scripts/secret-scan.sh --staged`; blocks the commit on any finding |
 | `.githooks/pre-push` | Scans every commit being pushed that isn't already upstream |
 | `.claude/settings.json` | SessionStart installs the git hooks; PreToolUse (`scripts/claude-guard.ts`) denies `--no-verify`, `git commit -n`, `git add -f`, and changes to `core.hooksPath`. File edits and other commands run without prompts: secrets are caught at commit and push |
-| `.github/workflows/ci.yml` | Scans the tree and every fork commit on GitHub; runs the guardrail tests on Linux and macOS |
+| `.github/workflows/ci.yml` | **Switched off on GitHub** (owner's choice, 22 Dec 2026): checks run locally only. Before a push, run the commands under "Commands" |
 
 - Never use `--no-verify`, `-n`, `git add -f`, `-c core.hooksPath=...` or anything else that skips the hooks. There is deliberately no bypass switch.
 - If a hook blocks you, remove the value from the change. Do not try to get around the hook.

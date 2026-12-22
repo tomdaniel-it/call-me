@@ -20,9 +20,9 @@ Because the fork is public and will hold settings for phone and speech providers
 | Barge-in | Built; tested with unit tests and simulated calls over a fake Twilio media stream; **never tested on a real phone call** | [changes/001-barge-in.md](changes/001-barge-in.md) |
 | Telnyx speech | Built; replaces OpenAI. Tested against a fake of Telnyx's API built from its docs; **never used with a real Telnyx key** | [changes/003-telnyx-speech.md](changes/003-telnyx-speech.md) |
 | Call security | Built; 55 server tests pass in total. **Never tested on a real call** | [changes/004-call-security.md](changes/004-call-security.md) |
-| Secret guardrails | Built; 37 guardrail checks pass on Linux | [changes/002-secret-guardrails.md](changes/002-secret-guardrails.md) |
+| Secret guardrails | Built; 37 guardrail checks pass on Linux and on the owner's Mac | [changes/002-secret-guardrails.md](changes/002-secret-guardrails.md) |
 | Upstream sync tooling | Built; full cycle tested against a simulated upstream release with conflicts | [SYNC.md](SYNC.md), `scripts/sync-upstream.sh`, `/sync-upstream` |
-| CI (`ci.yml`) | Secret scan, Linux guardrail tests, and server tests + typecheck all green on GitHub; the macOS guardrail job was still queued when this was written | `.github/workflows/ci.yml` |
+| CI (`ci.yml`) | Switched off on GitHub, checks run locally only (owner's choice, 22 Dec 2026). Last run, on `7122745`: secret scan, Linux guardrail tests, server tests and typecheck passed; the macOS job never got a machine. Turn back on with `gh workflow enable ci.yml` | `.github/workflows/ci.yml` |
 | Weekly upstream watch | Built; Issues are disabled on the fork (GitHub default), so it fails the run with a summary instead of opening an issue | `.github/workflows/upstream-watch.yml` |
 | GitHub secret scanning + Push Protection | Enabled on the repo | repo settings |
 
@@ -47,7 +47,6 @@ Commit history on `main`: upstream `4e0aa20` (v1.0.3) → `a20616e` barge-in →
 ## Open items
 
 - [ ] Set up Telnyx and ngrok ([SETUP.md](SETUP.md)), then one real call: run the manual checklists in changes/001, 003 and 004, including a car or speakerphone. Tune `CALLME_BARGE_IN_MIN_SPEECH_MS` / `CALLME_BARGE_IN_ENERGY` if needed.
-- [ ] Confirm the macOS CI job of `scripts/test-guardrails.sh` passes. The scripts target bash 3.2 and BSD tools but have only run on Linux so far.
 - [ ] Optional: enable Issues on the fork, so the weekly watch opens an issue instead of failing.
 - [ ] Optional: offer barge-in upstream as a pull request. Only with the owner's go-ahead: it's public and under their name.
 - [ ] Not yet done: the planned email-watcher scheduled task and the "Jarvis inbox" worker that use this plugin live outside this repo.

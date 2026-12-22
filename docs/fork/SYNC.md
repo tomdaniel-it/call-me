@@ -56,7 +56,7 @@ The quickest route: run `/sync-upstream` in Claude Code inside this repo, which 
    git checkout main && git merge --ff-only sync/upstream-<date> && git push origin main
    ```
 
-   The pre-push hook scans the new commits, skipping upstream's own, which are already public. CI runs on the push. Then close the "Upstream update available" issue.
+   The pre-push hook scans the new commits, skipping upstream's own, which are already public. Then close the "Upstream update available" issue.
 
 7. **Update your installed plugin**: run `/plugin marketplace update callme-fork` in Claude Code.
 
