@@ -1,6 +1,7 @@
 > **Fork of [ZeframLou/call-me](https://github.com/ZeframLou/call-me)** maintained by [@tomdaniel-it](https://github.com/tomdaniel-it).
 > Adds **barge-in**: talk over Claude to interrupt it mid-sentence, and nothing you say gets lost.
 > Install this fork with `/plugin marketplace add tomdaniel-it/call-me` then `/plugin install callme@callme-fork`.
+> Runs on **Telnyx only** (calls and speech, no OpenAI key), with a locked-down tunnel that is open only during calls. **Set it up with [docs/fork/SETUP.md](docs/fork/SETUP.md)**, not the steps below.
 > What differs from upstream, and how the fork is kept in sync: [docs/fork](docs/fork/README.md).
 > The rest of this README is upstream's and is kept unchanged to make syncing easy.
 

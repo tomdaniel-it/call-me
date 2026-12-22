@@ -4,7 +4,7 @@
  * CallMe MCP Server
  *
  * A stdio-based MCP server that lets Claude call you on the phone.
- * Automatically starts ngrok to expose webhooks for phone providers.
+ * Opens an ngrok tunnel for phone provider webhooks, only while a call is on.
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -13,6 +13,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { CallManager, loadServerConfig } from './phone-call.js';
 import { describeInterruption } from './turn-taking.js';
 import { startNgrok, stopNgrok } from './ngrok.js';
+import { CallTunnel } from './call-tunnel.js';
 import { ensureKokoroRunning } from './providers/tts-kokoro.js';
 import { loadProviderConfig } from './providers/index.js';
 
@@ -36,6 +37,9 @@ async function main() {
   let serverConfig;
   try {
     serverConfig = loadServerConfig('');
+    if (!process.env.CALLME_NGROK_AUTHTOKEN) {
+      throw new Error('Missing CALLME_NGROK_AUTHTOKEN (https://dashboard.ngrok.com/get-started/your-authtoken)');
+    }
   } catch (error) {
     console.error('Configuration error:', error instanceof Error ? error.message : error);
     process.exit(1);
@@ -51,21 +55,16 @@ async function main() {
     process.exit(1);
   }
 
-  // Start ngrok tunnel pointing at the actual bound port
-  console.error('Starting ngrok tunnel...');
-  let publicUrl: string;
-  try {
-    publicUrl = await startNgrok(actualPort, (newUrl) => {
+  // The tunnel opens when a call starts and closes after it ends
+  const tunnel = new CallTunnel(
+    () => startNgrok(actualPort, (newUrl) => {
       console.error(`[ngrok] Updating public URL to: ${newUrl}`);
+      tunnel.urlChanged(newUrl);
       callManager.setPublicUrl(newUrl);
-    });
-    callManager.setPublicUrl(publicUrl);
-    console.error(`ngrok tunnel: ${publicUrl}`);
-  } catch (error) {
-    console.error('Failed to start ngrok:', error instanceof Error ? error.message : error);
-    await callManager.shutdown();
-    process.exit(1);
-  }
+    }),
+    stopNgrok
+  );
+  serverConfig.tunnel = tunnel;
 
   // Create stdio MCP server
   const mcpServer = new Server(
@@ -207,7 +206,7 @@ async function main() {
       shutdownPromise = (async () => {
         console.error(`\nShutting down (${reason})...`);
         await callManager.shutdown();
-        await stopNgrok();
+        await tunnel.shutdown();
         process.exit(exitCode);
       })();
     }

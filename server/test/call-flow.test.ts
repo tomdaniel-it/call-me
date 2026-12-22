@@ -12,6 +12,8 @@ import type {
   RealtimeSTTSession,
   TTSProvider,
 } from '../src/providers/types';
+import { createHmac } from 'crypto';
+import { TwilioPhoneProvider } from '../src/providers/phone-twilio';
 import { loadBargeInSettings } from '../src/turn-taking';
 
 // ---- fakes -----------------------------------------------------------------
@@ -76,9 +78,18 @@ function makeHarness(env: Record<string, string> = {}) {
   const phone: PhoneProvider = {
     name: 'fake-twilio',
     initialize() {},
-    async initiateCall() {
-      setTimeout(() => {
-        const ws = new WebSocket(`ws://127.0.0.1:${port}/media-stream`);
+    async initiateCall(_to: string, _from: string, webhookUrl: string) {
+      setTimeout(async () => {
+        // Like Twilio: a signed webhook, whose answer holds the stream address
+        const params = { AccountSid: 'AC-test', CallSid: 'CA-test', CallStatus: 'in-progress', Called: '+10000000000' };
+        const signed = webhookUrl + Object.entries(params).map(([k, v]) => k + v).join('');
+        const xml = await fetch(`http://127.0.0.1:${port}/twiml`, {
+          method: 'POST',
+          headers: { 'x-twilio-signature': createHmac('sha1', 'x').update(signed).digest('base64') },
+          body: new URLSearchParams(params),
+        }).then((res) => res.text());
+        const stream = new URL(xml.match(/<Stream url="([^"]+)"/)![1]);
+        const ws = new WebSocket(`ws://127.0.0.1:${port}${stream.pathname}`);
         client.ws = ws;
         ws.on('open', () => ws.send(JSON.stringify({ event: 'start', streamSid: 'MZtest' })));
         ws.on('message', (m) => {
@@ -98,11 +109,11 @@ function makeHarness(env: Record<string, string> = {}) {
     },
     async hangup() { hangups++; },
     async startStreaming() {},
-    getStreamConnectXml() { return ''; },
+    getStreamConnectXml: (url: string) => new TwilioPhoneProvider().getStreamConnectXml(url),
   };
   const sttProvider: RealtimeSTTProvider = { name: 'fake', initialize() {}, createSession: () => stt };
   const config: ServerConfig = {
-    publicUrl: 'https://unit-test.ngrok-free.dev', // enables token-less WebSocket fallback
+    publicUrl: 'https://unit-test.ngrok-free.dev',
     port: 0,
     phoneNumber: '+10000000000',
     userPhoneNumber: '+32400000000',

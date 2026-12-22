@@ -11,7 +11,7 @@
 
 While Claude is talking on a call, the user can start speaking and Claude stops, like in Claude's own voice mode.
 
-1. OpenAI's voice activity detection reports "speech started", and at least `CALLME_BARGE_IN_MIN_SPEECH_MS` (default 250 ms) of caller audio louder than `CALLME_BARGE_IN_ENERGY` (default 900 RMS) confirms it.
+1. The speech-to-text service reports "speech started" (since change 003: the first recognised words from Telnyx, which trail the voice, so audio from the last 1.5 s counts too), and at least `CALLME_BARGE_IN_MIN_SPEECH_MS` (default 250 ms) of caller audio louder than `CALLME_BARGE_IN_ENERGY` (default 900 RMS) confirms it.
 2. Playback stops and a `clear` frame tells Twilio/Telnyx to drop buffered audio. Any unplayed audio is gone within about one 20 ms chunk.
 3. The text-to-speech download is cancelled.
 4. The tool result tells Claude it was interrupted and roughly what the user heard, plus what they said:
@@ -30,7 +30,7 @@ Transcripts that are Claude's own voice coming back through a speakerphone are d
 | `CALLME_BARGE_IN` | `on` | `off` restores upstream's turn-by-turn behaviour; the transcript inbox stays on |
 | `CALLME_BARGE_IN_MIN_SPEECH_MS` | `250` | Loud caller audio needed before Claude stops. Raise to 400–600 if Claude stops on noise or its own echo; `0` stops on the first VAD event |
 | `CALLME_BARGE_IN_ENERGY` | `900` | Loudness that counts as the user talking. Raise to about 1500 in a noisy car |
-| `CALLME_STT_VAD_THRESHOLD` | `0.5` | OpenAI VAD sensitivity (0–1) |
+| `CALLME_STT_VAD_THRESHOLD` | `0.5` | OpenAI VAD sensitivity (0–1); no effect with Telnyx speech (change 003) |
 | `CALLME_TTS_WORDS_PER_SECOND` | `2.6` | Speaking rate for the "what they heard" estimate (streaming TTS) |
 
 Car tuning: if Claude cuts itself off without you speaking, it is hearing its own voice. Raise the first two settings.

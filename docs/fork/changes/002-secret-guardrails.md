@@ -22,8 +22,8 @@ This repository is public, so secrets and personal data must never land in it. S
 - `.githooks/pre-commit` (staged changes) and `.githooks/pre-push` (all commits being pushed, minus those already upstream).
 - `scripts/setup-hooks.sh`: sets `core.hooksPath=.githooks` and adds the `upstream` remote. Claude Code runs it on every session start.
 - `.claude/settings.json` + `scripts/claude-guard.ts`:
-  - **denies** `--no-verify`, `git commit -n`, `git add -f`, changing `core.hooksPath`, and writing secrets, real numbers or credential files into tracked files
-  - **asks** before any edit to the guardrail files themselves
+  - **denies** `--no-verify`, `git commit -n`, `git add -f`, and changing `core.hooksPath`; **asks** only before `git update-index --assume-unchanged`/`--skip-worktree`
+  - doesn't check file edits or other commands (owner's choice, since `1.0.3-fork.2`): those prompts fired on harmless commands, and secrets are caught at commit and push anyway. The guard's `write` mode still exists and is tested, but `.claude/settings.json` no longer calls it
   - fails closed if bun is missing
 - `.gitignore`: fork section with all of the above.
 - `.github/workflows/ci.yml`:

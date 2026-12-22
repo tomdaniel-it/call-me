@@ -5,7 +5,7 @@
  * cryptographic signatures from phone providers.
  */
 
-import { createHmac, verify } from 'crypto';
+import { createHmac, timingSafeEqual, verify } from 'crypto';
 
 /**
  * Validate Twilio webhook signature
@@ -33,9 +33,10 @@ export function validateTwilioSignature(
   // Build the string to sign: URL + sorted params
   let dataToSign = url;
 
-  // Sort params alphabetically and append name+value
+  // Sort params in Unix-style case-sensitive order, as Twilio does, and append
+  // name+value. (localeCompare puts "Called" before "CallSid"; Twilio doesn't.)
   const sortedParams = Array.from(params.entries()).sort((a, b) =>
-    a[0].localeCompare(b[0])
+    a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0
   );
 
   for (const [key, value] of sortedParams) {
@@ -47,12 +48,12 @@ export function validateTwilioSignature(
     .update(dataToSign)
     .digest('base64');
 
-  const valid = signature === expectedSignature;
+  const expected = Buffer.from(expectedSignature);
+  const received = Buffer.from(signature);
+  const valid = expected.length === received.length && timingSafeEqual(expected, received);
 
   if (!valid) {
     console.error('[Security] Twilio signature mismatch');
-    console.error(`[Security] Expected: ${expectedSignature}`);
-    console.error(`[Security] Received: ${signature}`);
   }
 
   return valid;

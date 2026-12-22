@@ -103,11 +103,6 @@ if (mode === 'bash') {
     }
   }
 
-  // Deleting or moving guardrail files from the shell
-  if (/\b(rm|mv|unlink|truncate|chmod)\b/.test(cmd) &&
-      /(\.githooks|secret-scan|secret-patterns|secret-forbidden|\.secretsallow|claude-guard|setup-hooks|\.claude\/settings\.json)/.test(cmd)) {
-    answer('ask', 'This command touches the secret guardrails. The repo owner must approve changes to them.');
-  }
   answer('allow', '');
 }
 

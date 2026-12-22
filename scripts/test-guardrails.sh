@@ -105,7 +105,7 @@ if command -v bun >/dev/null 2>&1; then
   check "change core.hooksPath"          deny  bash '{"tool_input":{"command":"git config core.hooksPath /dev/null"}}'
   check "git -c core.hooksPath= commit"  deny  bash '{"tool_input":{"command":"git -c core.hooksPath= commit -m x"}}'
   check "git add -f"                     deny  bash '{"tool_input":{"command":"git add -f .env"}}'
-  check "rm a hook"                      ask   bash '{"tool_input":{"command":"rm .githooks/pre-commit"}}'
+  check "no prompt for other commands"   allow bash '{"tool_input":{"command":"rm .githooks/pre-commit"}}'
   check "normal commit"                  allow bash '{"tool_input":{"command":"git commit -m \"fix -n handling\""}}'
   check "setup hooks path"               allow bash '{"tool_input":{"command":"git config core.hooksPath .githooks"}}'
   check "write secret to tracked file"   deny  write "{\"tool_input\":{\"file_path\":\"$REPO/src/a.ts\",\"content\":\"const k='$OPENAI'\"}}"

@@ -22,6 +22,7 @@ import {
   type BargeInSettings,
   type Interruption,
 } from './turn-taking.js';
+import type { CallTunnel } from './call-tunnel.js';
 
 /** Audio Claude is currently playing to the caller */
 interface PlaybackState {
@@ -36,6 +37,18 @@ interface PlaybackState {
 /** How long after Claude stops talking a caller utterance may still be echo */
 const ECHO_WINDOW_MS = 1000;
 
+/** The phone rings for up to 60s (Telnyx timeout_secs) before the provider gives up */
+const ANSWER_TIMEOUT_MS = 65000;
+
+/** Telnyx retries a dropped media stream for about 30s; after this the call is gone */
+const STREAM_LOST_MS = 35000;
+
+/** Limits for anything arriving through the public tunnel */
+const MAX_WEBHOOK_BYTES = 256 * 1024;
+const MAX_WS_MESSAGE_BYTES = 1024 * 1024;
+
+const MEDIA_STREAM_PATH = '/media-stream/';
+
 interface CallState {
   callId: string;
   callControlId: string | null;
@@ -47,6 +60,8 @@ interface CallState {
   conversationHistory: Array<{ speaker: 'claude' | 'user'; message: string }>;
   startTime: number;
   hungUp: boolean;
+  failure: string | null;          // why the call broke, if it wasn't a normal hang-up
+  releaseTunnel: () => void;
   sttSession: RealtimeSTTSession | null;
   inbox: TranscriptInbox;          // every finished caller utterance, nothing dropped
   bargeIn: BargeInDetector;        // detects the caller talking over Claude
@@ -63,6 +78,7 @@ export interface ServerConfig {
   providerConfig: ProviderConfig;  // For webhook signature verification
   transcriptTimeoutMs: number;
   bargeIn: BargeInSettings;
+  tunnel?: CallTunnel;  // opened per call; without it publicUrl is used as is
 }
 
 export function loadServerConfig(publicUrl: string): ServerConfig {
@@ -114,16 +130,17 @@ export class CallManager {
   startServer(): Promise<number> {
     return new Promise((resolve, reject) => {
     this.httpServer = createServer((req, res) => {
-      const url = new URL(req.url!, `http://${req.headers.host}`);
+      // Not new URL(): it throws on requests like "//", which would stop the server
+      const pathname = (req.url || '').split('?')[0];
 
-      if (url.pathname === '/twiml') {
+      if (pathname === '/twiml') {
         this.handlePhoneWebhook(req, res);
         return;
       }
 
-      if (url.pathname === '/health') {
+      if (pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'ok', activeCalls: this.activeCalls.size }));
+        res.end(JSON.stringify({ status: 'ok' }));
         return;
       }
 
@@ -131,57 +148,27 @@ export class CallManager {
       res.end('Not Found');
     });
 
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_MESSAGE_BYTES });
 
     this.httpServer.on('upgrade', (request: IncomingMessage, socket: any, head: Buffer) => {
-      const url = new URL(request.url!, `http://${request.headers.host}`);
-      if (url.pathname === '/media-stream') {
-        // Try to find the call ID from token
-        const token = url.searchParams.get('token');
-        let callId = token ? this.wsTokenToCallId.get(token) : null;
+      socket.on('error', () => {});  // a client that vanishes mid-handshake must not stop the server
+      // The token is the only way in: it is random, new for every call, and
+      // only ever given to the phone provider.
+      const pathname = (request.url || '').split('?')[0];
+      const token = pathname.startsWith(MEDIA_STREAM_PATH) ? pathname.slice(MEDIA_STREAM_PATH.length) : '';
+      const callId = token ? this.wsTokenToCallId.get(token) : undefined;
+      const state = callId ? this.activeCalls.get(callId) : undefined;
 
-        // Validate token if provided
-        if (token && callId) {
-          const state = this.activeCalls.get(callId);
-          if (!state || !validateWebSocketToken(state.wsToken, token)) {
-            console.error('[Security] Rejecting WebSocket: token validation failed');
-            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-            socket.destroy();
-            return;
-          }
-          console.error(`[Security] WebSocket token validated for call ${callId}`);
-        } else if (!callId) {
-          // Token missing or not found - only allow fallback for ngrok free tier
-          const isNgrokFreeTier = new URL(this.config.publicUrl).hostname.endsWith('.ngrok-free.dev');
-          if (isNgrokFreeTier) {
-            // Fallback: find the most recent active call (ngrok compatibility mode)
-            // Token lookup can fail due to timing issues with ngrok's free tier
-            const activeCallIds = Array.from(this.activeCalls.keys());
-            if (activeCallIds.length > 0) {
-              callId = activeCallIds[activeCallIds.length - 1];
-              console.error(`[WebSocket] Token not found, using fallback call ID: ${callId} (ngrok compatibility mode)`);
-            } else {
-              // No active calls yet - create a placeholder and accept anyway
-              // The connection handler will associate it with the correct call
-              callId = `pending-${Date.now()}`;
-              console.error(`[WebSocket] No active calls, using placeholder: ${callId} (ngrok compatibility mode)`);
-            }
-          } else {
-            console.error('[Security] Rejecting WebSocket: missing or invalid token');
-            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-            socket.destroy();
-            return;
-          }
-        }
-
-        // Accept WebSocket connection
-        console.error(`[WebSocket] Accepting connection for: ${callId}`);
-        this.wss!.handleUpgrade(request, socket, head, (ws) => {
-          this.wss!.emit('connection', ws, request, callId);
-        });
-      } else {
+      if (!state || state.hungUp || !validateWebSocketToken(state.wsToken, token)) {
+        console.error('[Security] Rejecting WebSocket: missing or invalid token');
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();
+        return;
       }
+
+      this.wss!.handleUpgrade(request, socket, head, (ws) => {
+        this.wss!.emit('connection', ws, request, state.callId);
+      });
     });
 
     this.wss.on('connection', (ws: WebSocket, _request: IncomingMessage, callId: string) => {
@@ -192,6 +179,8 @@ export class CallManager {
       if (state) {
         state.ws = ws;
       }
+
+      ws.on('error', (error) => console.error(`[${callId}] Media stream error: ${error.message}`));
 
       ws.on('message', (message: Buffer | string) => {
         const msgBuffer = Buffer.isBuffer(message) ? message : Buffer.from(message);
@@ -211,7 +200,7 @@ export class CallManager {
             // Handle "stop" event when call ends
             if (msg.event === 'stop' && msgState) {
               console.error(`[${callId}] Stream stopped`);
-              msgState.hungUp = true;
+              this.finishCall(msgState);
             }
           } catch { }
         }
@@ -229,6 +218,11 @@ export class CallManager {
 
       ws.on('close', () => {
         console.error('Media stream WebSocket closed');
+        // The provider may reconnect. If it doesn't, don't leave the call and tunnel open.
+        const watchdog = setTimeout(() => {
+          if (state && state.ws === ws && !state.hungUp) void this.abortCall(state, 'The call audio was lost');
+        }, STREAM_LOST_MS);
+        watchdog.unref?.();
       });
     });
 
@@ -236,7 +230,8 @@ export class CallManager {
       reject(err);
     });
 
-    this.httpServer.listen(this.config.port, () => {
+    // Loopback only: the tunnel runs on this machine, nothing else needs access
+    this.httpServer.listen(this.config.port, '127.0.0.1', () => {
       const addr = this.httpServer!.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : this.config.port;
       console.error(`HTTP server listening on port ${boundPort}`);
@@ -276,23 +271,22 @@ export class CallManager {
     // Telnyx sends JSON webhooks
     if (contentType.includes('application/json')) {
       let body = '';
-      req.on('data', (chunk) => { body += chunk; });
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > MAX_WEBHOOK_BYTES) req.destroy();
+      });
       req.on('end', async () => {
         try {
-          // Validate Telnyx signature if public key is configured
+          // No key means nothing can be verified, so nothing is accepted
           const telnyxPublicKey = this.config.providerConfig.telnyxPublicKey;
-          if (telnyxPublicKey) {
-            const signature = req.headers['telnyx-signature-ed25519'] as string | undefined;
-            const timestamp = req.headers['telnyx-timestamp'] as string | undefined;
+          const signature = req.headers['telnyx-signature-ed25519'] as string | undefined;
+          const timestamp = req.headers['telnyx-timestamp'] as string | undefined;
 
-            if (!validateTelnyxSignature(telnyxPublicKey, signature, timestamp, body)) {
-              console.error('[Security] Rejecting Telnyx webhook: invalid signature');
-              res.writeHead(401);
-              res.end('Invalid signature');
-              return;
-            }
-          } else {
-            console.error('[Security] Warning: CALLME_TELNYX_PUBLIC_KEY not set, skipping signature verification');
+          if (!telnyxPublicKey || !validateTelnyxSignature(telnyxPublicKey, signature, timestamp, body)) {
+            console.error('[Security] Rejecting Telnyx webhook: invalid signature');
+            res.writeHead(401);
+            res.end('Invalid signature');
+            return;
           }
 
           const event = JSON.parse(body);
@@ -309,7 +303,10 @@ export class CallManager {
     // Twilio sends form-urlencoded webhooks
     if (contentType.includes('application/x-www-form-urlencoded')) {
       let body = '';
-      req.on('data', (chunk) => { body += chunk; });
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > MAX_WEBHOOK_BYTES) req.destroy();
+      });
       req.on('end', async () => {
         try {
           const params = new URLSearchParams(body);
@@ -322,17 +319,10 @@ export class CallManager {
           const webhookUrl = `${this.config.publicUrl}/twiml`;
 
           if (!validateTwilioSignature(authToken, signature, webhookUrl, params)) {
-            const isNgrokFreeTier = new URL(this.config.publicUrl).hostname.endsWith('.ngrok-free.dev');
-            if (isNgrokFreeTier) {
-              // Only log if ngrok free tier is used
-              // Log for debugging but proceed anyway - ngrok free tier causes signature mismatches
-              console.error('[Security] Twilio signature validation failed (proceeding anyway for ngrok compatibility)');
-            } else {
-              console.error('[Security] Rejecting Twilio webhook: invalid signature');
-              res.writeHead(401);
-              res.end('Invalid signature');
-              return;
-            }
+            console.error('[Security] Rejecting Twilio webhook: invalid signature');
+            res.writeHead(401);
+            res.end('Invalid signature');
+            return;
           }
 
           await this.handleTwilioWebhook(params, res);
@@ -363,12 +353,8 @@ export class CallManager {
       if (callSid) {
         const callId = this.callControlIdToCallId.get(callSid);
         if (callId) {
-          this.callControlIdToCallId.delete(callSid);
           const state = this.activeCalls.get(callId);
-          if (state) {
-            state.hungUp = true;
-            state.ws?.close();
-          }
+          if (state) this.finishCall(state);
         }
       }
       res.writeHead(200, { 'Content-Type': 'application/xml' });
@@ -377,21 +363,16 @@ export class CallManager {
     }
 
     // For 'in-progress' or 'ringing' status, return TwiML to start media stream
-    // Include security token in the stream URL
-    let streamUrl = `wss://${new URL(this.config.publicUrl).host}/media-stream`;
-
-    // Find the call state to get the WebSocket token
-    if (callSid) {
-      const callId = this.callControlIdToCallId.get(callSid);
-      if (callId) {
-        const state = this.activeCalls.get(callId);
-        if (state) {
-          streamUrl += `?token=${encodeURIComponent(state.wsToken)}`;
-        }
-      }
+    // Only for calls we placed; anything else gets no stream and no token
+    const callId = callSid ? this.callControlIdToCallId.get(callSid) : undefined;
+    const state = callId ? this.activeCalls.get(callId) : undefined;
+    if (!state || state.hungUp) {
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+      return;
     }
 
-    const xml = this.config.providers.phone.getStreamConnectXml(streamUrl);
+    const xml = this.config.providers.phone.getStreamConnectXml(this.streamUrl(state));
     res.writeHead(200, { 'Content-Type': 'application/xml' });
     res.end(xml);
   }
@@ -406,7 +387,10 @@ export class CallManager {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: 'ok' }));
 
-    if (!callControlId) return;
+    // Only act on calls we placed: the ID ends up in Telnyx API URLs
+    const callId = callControlId ? this.callControlIdToCallId.get(callControlId) : undefined;
+    const state = callId ? this.activeCalls.get(callId) : undefined;
+    if (!state || state.hungUp) return;
 
     try {
       switch (eventType) {
@@ -414,29 +398,21 @@ export class CallManager {
           break;
 
         case 'call.answered':
-          // Include security token in the stream URL
-          let streamUrl = `wss://${new URL(this.config.publicUrl).host}/media-stream`;
-          const callId = this.callControlIdToCallId.get(callControlId);
-          if (callId) {
-            const state = this.activeCalls.get(callId);
-            if (state) {
-              streamUrl += `?token=${encodeURIComponent(state.wsToken)}`;
-            }
+          try {
+            await this.config.providers.phone.startStreaming(callControlId, this.streamUrl(state));
+            console.error(`Started streaming for call ${callControlId}`);
+          } catch (error) {
+            // Don't leave the caller on a silent line
+            await this.abortCall(state, error instanceof Error ? error.message : 'Could not start call audio');
           }
-          await this.config.providers.phone.startStreaming(callControlId, streamUrl);
-          console.error(`Started streaming for call ${callControlId}`);
+          break;
+
+        case 'streaming.failed':
+          await this.abortCall(state, `Call audio failed: ${event.data?.payload?.failure_reason || 'unknown reason'}`);
           break;
 
         case 'call.hangup':
-          const hangupCallId = this.callControlIdToCallId.get(callControlId);
-          if (hangupCallId) {
-            this.callControlIdToCallId.delete(callControlId);
-            const hangupState = this.activeCalls.get(hangupCallId);
-            if (hangupState) {
-              hangupState.hungUp = true;
-              hangupState.ws?.close();
-            }
-          }
+          this.finishCall(state);
           break;
 
         case 'call.machine.detection.ended':
@@ -445,14 +421,8 @@ export class CallManager {
           break;
 
         case 'streaming.started':
-          const streamCallId = this.callControlIdToCallId.get(callControlId);
-          if (streamCallId) {
-            const streamState = this.activeCalls.get(streamCallId);
-            if (streamState) {
-              streamState.streamingReady = true;
-              console.error(`[${streamCallId}] Streaming ready`);
-            }
-          }
+          state.streamingReady = true;
+          console.error(`[${callId}] Streaming ready`);
           break;
 
         case 'streaming.stopped':
@@ -461,6 +431,49 @@ export class CallManager {
     } catch (error) {
       console.error(`Error handling webhook ${eventType}:`, error);
     }
+  }
+
+  /** The token is in the path: Twilio drops query strings from stream URLs */
+  private streamUrl(state: CallState): string {
+    return `wss://${new URL(this.config.publicUrl).host}${MEDIA_STREAM_PATH}${state.wsToken}`;
+  }
+
+  /**
+   * The phone line is gone: stop listening, void the token and let go of the
+   * tunnel. Safe to call more than once. The state stays in activeCalls so the
+   * next tool call can say what happened.
+   */
+  private finishCall(state: CallState): void {
+    state.hungUp = true;
+    state.sttSession?.close();
+    state.ws?.close();
+    this.wsTokenToCallId.delete(state.wsToken);
+    if (state.callControlId) this.callControlIdToCallId.delete(state.callControlId);
+    state.releaseTunnel();
+  }
+
+  /** Something broke: hang up instead of leaving the user on a dead line */
+  private async abortCall(state: CallState, reason: string): Promise<void> {
+    if (state.hungUp) return;
+    console.error(`[${state.callId}] Ending call: ${reason}`);
+    state.failure = reason;
+    this.finishCall(state);
+    if (state.callControlId) {
+      await this.config.providers.phone.hangup(state.callControlId).catch((error) =>
+        console.error(`[${state.callId}] Hang-up failed:`, error)
+      );
+    }
+  }
+
+  /** Look up a call that can still be spoken on */
+  private liveCall(callId: string): CallState {
+    const state = this.activeCalls.get(callId);
+    if (!state) throw new Error(`No active call: ${callId}`);
+    if (state.hungUp) {
+      this.activeCalls.delete(callId);
+      throw new Error(state.failure || 'Call was hung up by user');
+    }
+    return state;
   }
 
   async initiateCall(
@@ -472,7 +485,20 @@ export class CallManager {
     const sttSession = this.config.providers.stt.createSession();
     const inbox = new TranscriptInbox();
     const bargeIn = new BargeInDetector(this.config.bargeIn);
-    await sttSession.connect();
+
+    let releaseTunnel = () => {};
+    if (this.config.tunnel) {
+      const lease = await this.config.tunnel.acquire();
+      this.config.publicUrl = lease.url;
+      releaseTunnel = lease.release;
+    }
+    try {
+      await sttSession.connect();
+    } catch (error) {
+      sttSession.close();
+      releaseTunnel();
+      throw error;
+    }
     console.error(`[${callId}] STT session connected`);
 
     // Generate secure token for WebSocket authentication
@@ -489,6 +515,8 @@ export class CallManager {
       conversationHistory: [],
       startTime: Date.now(),
       hungUp: false,
+      failure: null,
+      releaseTunnel,
       sttSession,
       inbox,
       bargeIn,
@@ -499,7 +527,7 @@ export class CallManager {
     // Turn-taking: keep every utterance, and let the caller cut Claude off
     sttSession.onSpeechStarted(() => {
       state.inbox.speechStarted(this.overlappingPlaybackText(state));
-      state.bargeIn.vadSpeechStarted();
+      state.bargeIn.vadSpeechStarted(sttSession.speechStartLagMs);
     });
     sttSession.onSpeechStopped(() => {
       state.inbox.speechStopped();
@@ -512,6 +540,7 @@ export class CallManager {
     });
 
     this.activeCalls.set(callId, state);
+    this.wsTokenToCallId.set(wsToken, callId);
 
     try {
       const callControlId = await this.config.providers.phone.initiateCall(
@@ -522,15 +551,15 @@ export class CallManager {
 
       state.callControlId = callControlId;
       this.callControlIdToCallId.set(callControlId, callId);
-      this.wsTokenToCallId.set(wsToken, callId);
 
       console.error(`Call initiated: ${callControlId} -> ${this.config.userPhoneNumber}`);
 
       // Start TTS generation in parallel with waiting for connection
       // This reduces latency by generating audio while Twilio establishes the stream
       const ttsPromise = this.generateTTSAudio(message);
+      ttsPromise.catch(() => {});  // handled at the await below; unhandled it would stop the server
 
-      await this.waitForConnection(callId, 15000);
+      await this.waitForConnection(callId, ANSWER_TIMEOUT_MS);
 
       // Send the pre-generated audio and listen for response
       const audioData = await ttsPromise;
@@ -541,7 +570,9 @@ export class CallManager {
 
       return { callId, response, interruption };
     } catch (error) {
-      state.sttSession?.close();
+      // Also stops the phone ringing or an open line if we can't go on
+      await this.abortCall(state, error instanceof Error ? error.message : 'Call failed');
+      this.finishCall(state);
       this.activeCalls.delete(callId);
       throw error;
     }
@@ -551,8 +582,7 @@ export class CallManager {
     callId: string,
     message: string
   ): Promise<{ response: string; interruption: Interruption | null }> {
-    const state = this.activeCalls.get(callId);
-    if (!state) throw new Error(`No active call: ${callId}`);
+    const state = this.liveCall(callId);
 
     const { response, interruption } = await this.speakAndListen(state, message);
     state.conversationHistory.push({ speaker: 'claude', message });
@@ -562,8 +592,7 @@ export class CallManager {
   }
 
   async speakOnly(callId: string, message: string): Promise<{ interruption: Interruption | null }> {
-    const state = this.activeCalls.get(callId);
-    if (!state) throw new Error(`No active call: ${callId}`);
+    const state = this.liveCall(callId);
 
     const interruption = await this.speak(state, message);
     state.conversationHistory.push({ speaker: 'claude', message });
@@ -574,31 +603,29 @@ export class CallManager {
     const state = this.activeCalls.get(callId);
     if (!state) throw new Error(`No active call: ${callId}`);
 
-    // Goodbyes are not interruptible: hanging up mid-sentence feels broken
-    await this.speak(state, message, false);
-    state.inbox.cancelWait();
+    try {
+      if (!state.hungUp) {
+        // Goodbyes are not interruptible: hanging up mid-sentence feels broken
+        await this.speak(state, message, false);
+        state.inbox.cancelWait();
 
-    // Wait for audio to finish playing before hanging up (prevent cutoff)
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+        // Wait for audio to finish playing before hanging up (prevent cutoff)
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    } finally {
+      // Hang up even if the goodbye failed: an open line costs money
+      if (!state.hungUp && state.callControlId) {
+        await this.config.providers.phone.hangup(state.callControlId).catch((error) =>
+          console.error(`[${callId}] Hang-up failed:`, error)
+        );
+      }
 
-    // Hang up the call via phone provider
-    if (state.callControlId) {
-      await this.config.providers.phone.hangup(state.callControlId);
-    }
-
-    // Close sessions and clean up mappings
-    state.sttSession?.close();
-    state.ws?.close();
-    state.hungUp = true;
-
-    // Clean up security token mapping
-    this.wsTokenToCallId.delete(state.wsToken);
-    if (state.callControlId) {
-      this.callControlIdToCallId.delete(state.callControlId);
+      // Close sessions and clean up mappings
+      this.finishCall(state);
+      this.activeCalls.delete(callId);
     }
 
     const durationSeconds = Math.round((Date.now() - state.startTime) / 1000);
-    this.activeCalls.delete(callId);
 
     return { durationSeconds };
   }
@@ -607,6 +634,7 @@ export class CallManager {
     const startTime = Date.now();
     while (Date.now() - startTime < timeout) {
       const state = this.activeCalls.get(callId);
+      if (state?.hungUp) throw new Error(state.failure || 'The call was not answered, or was hung up');
       // Wait for WebSocket AND streaming to be ready:
       // - Twilio: streamSid is set from "start" WebSocket event
       // - Telnyx: streamingReady is set from "streaming.started" webhook
@@ -617,7 +645,7 @@ export class CallManager {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw new Error('WebSocket connection timeout');
+    throw new Error('The call was not answered in time');
   }
 
   /**
@@ -665,7 +693,8 @@ export class CallManager {
   /** Text Claude is saying now, or said a moment ago (for the echo filter) */
   private overlappingPlaybackText(state: CallState): string | null {
     if (state.playback) return state.playback.text;
-    if (state.lastPlayback && Date.now() - state.lastPlayback.endedAt < ECHO_WINDOW_MS) {
+    const echoWindowMs = ECHO_WINDOW_MS + (state.sttSession?.speechStartLagMs ?? 0);
+    if (state.lastPlayback && Date.now() - state.lastPlayback.endedAt < echoWindowMs) {
       return state.lastPlayback.text;
     }
     return null;
@@ -891,7 +920,7 @@ export class CallManager {
     }
 
     if (state.hungUp) {
-      throw new Error('Call was hung up by user');
+      throw new Error(state.failure || 'Call was hung up by user');
     }
 
     console.error(`[${state.callId}] User said: ${transcript}`);
@@ -907,7 +936,7 @@ export class CallManager {
       const checkInterval = setInterval(() => {
         if (state.hungUp) {
           clearInterval(checkInterval);
-          reject(new Error('Call was hung up by user'));
+          reject(new Error(state.failure || 'Call was hung up by user'));
         }
       }, 100);  // Check every 100ms
 

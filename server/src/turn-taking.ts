@@ -87,6 +87,8 @@ export class BargeInDetector {
   private fired = false;
   private candidate = false;
   private loudMs = 0;
+  /** The last couple of seconds of caller audio, for late speech-start events */
+  private recent: Array<{ ms: number; loud: boolean }> = [];
   private onBargeIn: (() => void) | null = null;
 
   constructor(private settings: BargeInSettings) {}
@@ -99,6 +101,7 @@ export class BargeInDetector {
     this.onBargeIn = onBargeIn;
     // If the caller was already talking when playback began, count it.
     this.loudMs = 0;
+    this.recent = [];
     if (this.candidate && this.settings.minSpeechMs === 0) this.fire();
   }
 
@@ -112,11 +115,19 @@ export class BargeInDetector {
     return this.armed;
   }
 
-  /** Server VAD reported the start of speech. */
-  vadSpeechStarted(): void {
+  /**
+   * Server VAD reported the start of speech. `lagMs` is how far the event can
+   * trail the audio: loud audio within that window counts, so a short "stop"
+   * still interrupts when its transcript arrives after the word was spoken.
+   */
+  vadSpeechStarted(lagMs = 0): void {
     this.candidate = true;
     this.loudMs = 0;
-    if (this.armed && this.settings.minSpeechMs === 0) this.fire();
+    for (let i = this.recent.length - 1, age = 0; i >= 0 && age < lagMs; i--) {
+      age += this.recent[i].ms;
+      if (this.recent[i].loud) this.loudMs += this.recent[i].ms;
+    }
+    if (this.armed && this.loudMs >= this.settings.minSpeechMs) this.fire();
   }
 
   /** Server VAD reported the end of speech. */
@@ -127,9 +138,14 @@ export class BargeInDetector {
 
   /** Caller audio frame (mu-law). Confirms a VAD candidate by loudness. */
   inboundAudio(muLaw: Buffer): void {
-    if (!this.armed || !this.candidate || this.fired) return;
-    if (muLawRms(muLaw) >= this.settings.energyThreshold) {
-      this.loudMs += muLawDurationMs(muLaw);
+    if (!this.armed || this.fired) return;
+    const ms = muLawDurationMs(muLaw);
+    const loud = muLawRms(muLaw) >= this.settings.energyThreshold;
+    this.recent.push({ ms, loud });
+    if (this.recent.length > 150) this.recent.shift();  // 3s of 20ms frames
+    if (!this.candidate) return;
+    if (loud) {
+      this.loudMs += ms;
       if (this.loudMs >= this.settings.minSpeechMs) this.fire();
     }
   }

@@ -5,19 +5,19 @@
   "type": "module",
   "main": "src/index.ts",
   "scripts": {
-    "prestart": "bun install --silent",
+    "prestart": "bun install --silent --frozen-lockfile",
     "start": "bun run src/index.ts",
     "dev": "bun --watch src/index.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.4",
-    "@ngrok/ngrok": "^1.4.1",
-    "openai": "^4.77.3",
-    "ws": "^8.18.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@ngrok/ngrok": "^1.8.1",
+    "openai": "^4.104.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@types/node": "^22.10.5",
-    "@types/ws": "^8.5.13",
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
     "bun-types": "latest"
   }
 }

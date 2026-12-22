@@ -13,6 +13,8 @@ let reconnecting = false;
 const maxReconnectAttempts = 10;
 const baseReconnectDelayMs = 2000;
 let onUrlChangedCallback: ((url: string) => void) | null = null;
+/** Changes on every start and stop, so work left over from an old tunnel can't touch a new one */
+let generation = 0;
 let healthCheckInterval: ReturnType<typeof setInterval> | null = null;
 
 /**
@@ -24,6 +26,8 @@ export async function startNgrok(port: number, onUrlChanged?: (url: string) => v
   // Clean up any leaked in-process listeners from a previous crash
   try { await ngrok.kill(); } catch { /* ignore */ }
 
+  generation++;
+  reconnecting = false;
   intentionallyClosed = false;
   reconnectAttempts = 0;
   currentPort = port;
@@ -42,16 +46,17 @@ async function doStartNgrok(port: number): Promise<string> {
   }
 
   const domain = process.env.CALLME_NGROK_DOMAIN || undefined;
+  const startedIn = generation;
   const onStatus = (status: string) => {
     console.error(`[ngrok] Status: ${status}`);
-    if (status === 'closed' && !intentionallyClosed) {
+    if (status === 'closed' && !intentionallyClosed && startedIn === generation) {
       attemptReconnect();
     }
   };
 
   try {
     listener = await ngrok.forward({
-      addr: port, authtoken, domain, onStatusChange: onStatus,
+      addr: `127.0.0.1:${port}`, authtoken, domain, onStatusChange: onStatus,
     });
   } catch (error: any) {
     // ERR_NGROK_334: endpoint held by stale session — cleanup and retry once
@@ -60,7 +65,7 @@ async function doStartNgrok(port: number): Promise<string> {
       try { await ngrok.disconnect(); } catch { /* ignore */ }
       try { await ngrok.kill(); } catch { /* ignore */ }
       listener = await ngrok.forward({
-        addr: port, authtoken, domain, onStatusChange: onStatus,
+        addr: `127.0.0.1:${port}`, authtoken, domain, onStatusChange: onStatus,
       });
     } else {
       throw error;
@@ -92,6 +97,7 @@ async function monitorTunnel(): Promise<void> {
     healthCheckInterval = null;
   }
 
+  const startedIn = generation;
   // Check tunnel health periodically
   healthCheckInterval = setInterval(async () => {
     const checkInterval = healthCheckInterval!;
@@ -123,6 +129,7 @@ async function monitorTunnel(): Promise<void> {
       }
     } catch (error) {
       clearInterval(checkInterval);
+      if (startedIn !== generation) return;
       console.error('[ngrok] Tunnel health check failed:', error);
       attemptReconnect();
     }
@@ -137,6 +144,7 @@ async function attemptReconnect(): Promise<void> {
     return;
   }
   reconnecting = true;
+  const startedIn = generation;
 
   try {
     if (reconnectAttempts >= maxReconnectAttempts) {
@@ -150,7 +158,7 @@ async function attemptReconnect(): Promise<void> {
 
     await new Promise(resolve => setTimeout(resolve, delay));
 
-    if (intentionallyClosed) {
+    if (intentionallyClosed || startedIn !== generation) {
       console.error('[ngrok] Reconnect cancelled - tunnel intentionally closed');
       return;
     }
@@ -179,12 +187,13 @@ async function attemptReconnect(): Promise<void> {
     }
   } catch (error) {
     console.error('[ngrok] Reconnect failed:', error);
+    if (startedIn !== generation) return;
     // Try again (reconnecting flag will be reset in finally)
     reconnecting = false;
     attemptReconnect();
     return;
   } finally {
-    reconnecting = false;
+    if (startedIn === generation) reconnecting = false;
   }
 }
 
@@ -206,7 +215,10 @@ export function isNgrokConnected(): boolean {
  * Stop ngrok tunnel
  */
 export async function stopNgrok(): Promise<void> {
+  generation++;
   intentionallyClosed = true;
+  if (healthCheckInterval) clearInterval(healthCheckInterval);
+  healthCheckInterval = null;
   if (listener) {
     await listener.close();
     listener = null;

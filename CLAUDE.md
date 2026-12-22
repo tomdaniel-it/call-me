@@ -22,7 +22,7 @@ These guardrails enforce it, and must never be bypassed or weakened:
 | `.gitignore` | Ignores `.env*`, keys, credentials, recordings, `.claude/settings.local.json` |
 | `.githooks/pre-commit` | Runs `scripts/secret-scan.sh --staged`; blocks the commit on any finding |
 | `.githooks/pre-push` | Scans every commit being pushed that isn't already upstream |
-| `.claude/settings.json` | SessionStart installs the git hooks; PreToolUse (`scripts/claude-guard.ts`) denies `--no-verify`, `git commit -n`, `git add -f`, changes to `core.hooksPath`, and writing secrets into tracked files |
+| `.claude/settings.json` | SessionStart installs the git hooks; PreToolUse (`scripts/claude-guard.ts`) denies `--no-verify`, `git commit -n`, `git add -f`, and changes to `core.hooksPath`. File edits and other commands run without prompts: secrets are caught at commit and push |
 | `.github/workflows/ci.yml` | Scans the tree and every fork commit on GitHub; runs the guardrail tests on Linux and macOS |
 
 - Never use `--no-verify`, `-n`, `git add -f`, `-c core.hooksPath=...` or anything else that skips the hooks. There is deliberately no bypass switch.
@@ -42,7 +42,7 @@ This fork has to stay easy to update from upstream. So:
 
 ## Current status and next steps
 
-Read [docs/fork/STATUS.md](docs/fork/STATUS.md) first in a new session. It covers what's built and tested, the decisions made and why, open items, and the briefing for the next task (a security review).
+Read [docs/fork/STATUS.md](docs/fork/STATUS.md) first in a new session. It covers what's built and tested, the decisions made and why, the security review's results, and open items.
 Update it whenever the state changes.
 
 ## Syncing with upstream
@@ -65,6 +65,7 @@ cd server && bunx -p typescript tsc --noEmit --target es2022 --module esnext \
 - `server/src/index.ts`: MCP server with the tools `initiate_call`, `continue_call`, `speak_to_user` and `end_call`
 - `server/src/phone-call.ts`: call manager (webhooks, media stream, speak/listen)
 - `server/src/turn-taking.ts`: fork-only; barge-in detection, transcript inbox, echo filter
-- `server/src/providers/`: phone (Telnyx/Twilio), speech-to-text (OpenAI Realtime) and text-to-speech (OpenAI/Kokoro)
+- `server/src/call-tunnel.ts`: fork-only; opens the ngrok tunnel only during calls
+- `server/src/providers/`: phone (Telnyx/Twilio), speech-to-text and text-to-speech (Telnyx by default; upstream's OpenAI/Kokoro still there)
 - `skills/phone-input/SKILL.md`: tells Claude how to use the call tools
 - `docs/fork/`: everything about how this fork differs from upstream and how to sync it

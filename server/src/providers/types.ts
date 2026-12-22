@@ -105,6 +105,11 @@ export interface RealtimeSTTSession {
   onSpeechStopped(callback: () => void): void;
 
   /**
+   * How far onSpeechStarted can trail the caller's voice (default 0)
+   */
+  readonly speechStartLagMs?: number;
+
+  /**
    * Close the session
    */
   close(): void;
