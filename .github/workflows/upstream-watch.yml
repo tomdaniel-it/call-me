@@ -1,0 +1,51 @@
+name: Upstream watch
+
+# Weekly check for new commits in ZeframLou/call-me. Opens (or updates) one
+# issue listing them and flagging files our fork also changed, so we know a
+# sync is due and what to retest. See docs/fork/SYNC.md.
+on:
+  schedule:
+    - cron: '23 6 * * 1'   # Mondays 06:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compare with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git remote add upstream https://github.com/ZeframLou/call-me.git
+          git fetch --quiet upstream
+          NEW=$(git rev-list --count HEAD..upstream/main)
+          echo "New upstream commits: $NEW"
+          [ "$NEW" -gt 0 ] || exit 0
+          BASE=$(git merge-base HEAD upstream/main)
+          git diff --name-only "$BASE" HEAD | sort > ours.txt
+          git diff --name-only "$BASE" upstream/main | sort > theirs.txt
+          {
+            echo "Upstream (ZeframLou/call-me) has **$NEW new commit(s)** not in this fork."
+            echo
+            echo "### Commits"
+            git log --format='- %h %s (%an, %ad)' --date=short HEAD..upstream/main
+            echo
+            echo "### Files changed by both upstream and this fork (expect conflicts, retest these)"
+            comm -12 ours.txt theirs.txt | sed 's/^/- /' | grep . || echo "- none"
+            echo
+            echo "To sync, open the repo in Claude Code and run \`/sync-upstream\`, or follow docs/fork/SYNC.md."
+          } > body.md
+          TITLE="Upstream update available"
+          EXISTING=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number')
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi

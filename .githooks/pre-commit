@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Blocks commits that contain secrets, personal phone numbers or credential
+# files. Installed via `git config core.hooksPath .githooks`
+# (scripts/setup-hooks.sh, run automatically by Claude Code's SessionStart hook).
+ROOT=$(git rev-parse --show-toplevel) || exit 1
+exec bash "$ROOT/scripts/secret-scan.sh" --staged

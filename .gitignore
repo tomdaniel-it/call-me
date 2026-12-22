@@ -25,3 +25,45 @@ Thumbs.db
 
 # Test coverage
 coverage/
+
+# ---------------------------------------------------------------------------
+# Fork: secrets and personal data never go into this PUBLIC repo.
+# Enforced by .githooks (scripts/secret-scan.sh); see CLAUDE.md.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.p8
+*.der
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+credentials
+credentials.*
+secrets
+secrets.*
+service-account*.json
+*.tfvars
+.npmrc
+.netrc
+.pypirc
+ngrok.yml
+ngrok.yaml
+.claude-call/
+.claude/settings.local.json
+.claude/*.local.*
+# Call audio and transcripts can contain personal data
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.flac
+transcripts/
+recordings/

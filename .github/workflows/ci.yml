@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret scan (tree + fork commits)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch upstream (its history is public already and is skipped)
+        run: |
+          git remote add upstream https://github.com/ZeframLou/call-me.git
+          git fetch --quiet upstream
+      - name: Scan every tracked file
+        run: bash scripts/secret-scan.sh --all
+      - name: Scan every fork commit in history
+        run: bash scripts/secret-scan.sh --range HEAD --not --remotes=upstream
+
+  guardrails:
+    name: Guardrail tests (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bash scripts/test-guardrails.sh
+
+  tests:
+    name: Server tests and typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - run: bun test
+      - run: bunx -p typescript tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck --types bun-types src/index.ts
