@@ -40,10 +40,15 @@ This fork has to stay easy to update from upstream. So:
 - Keep upstream files' diffs as small as possible: put new logic in new files (as `server/src/turn-taking.ts` does), don't reformat or reorder upstream code, and in `README.md` only touch the fork banner at the top. Fork documentation goes in `docs/fork/`.
 - Version format in `.claude-plugin/plugin.json` and `marketplace.json`: `<upstream version>-fork.<n>`, for example `1.0.3-fork.1`. Bump `n` for each fork release, and reset it to 1 when the upstream version changes.
 
+## Current status and next steps
+
+Read [docs/fork/STATUS.md](docs/fork/STATUS.md) first in a new session. It covers what's built and tested, the decisions made and why, open items, and the briefing for the next task (a security review).
+Update it whenever the state changes.
+
 ## Syncing with upstream
 
 Run `/sync-upstream` in Claude Code, or follow [docs/fork/SYNC.md](docs/fork/SYNC.md). In short: run `scripts/sync-upstream.sh` on a branch, resolve conflicts using the change files, run every check, work through each change's retest checklist, then merge to `main`.
-A GitHub Action (`upstream-watch.yml`) opens an issue every Monday when upstream has new commits.
+A GitHub Action (`upstream-watch.yml`) checks every Monday for new upstream commits. It opens an issue, or fails the run with a summary while Issues are disabled on the repo.
 
 ## Commands
 

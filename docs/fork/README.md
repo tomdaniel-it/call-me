@@ -30,6 +30,10 @@ When upstream ships an equivalent of one of our changes, set its status to "Upst
 3. Each change page lists every upstream file it touches and a "Retest after upstream sync" checklist.
 4. Never commit secrets or real phone numbers: the repo is public. See [CLAUDE.md](../../CLAUDE.md).
 
+## Status
+
+Where things stand, open items and the next task: [STATUS.md](STATUS.md).
+
 ## Syncing
 
 See [SYNC.md](SYNC.md), or run `/sync-upstream` in Claude Code.
