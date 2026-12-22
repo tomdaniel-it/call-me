@@ -42,6 +42,13 @@ jobs:
             echo
             echo "To sync, open the repo in Claude Code and run \`/sync-upstream\`, or follow docs/fork/SYNC.md."
           } > body.md
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(gh api "repos/${{ github.repository }}" --jq .has_issues)" != "true" ]; then
+            # Issues are off (GitHub's default for forks): fail the run so GitHub
+            # emails the owner; the summary above lists what changed.
+            echo "::error::Upstream has $NEW new commit(s). Sync needed (see the run summary). Enable Issues in Settings to get an issue instead."
+            exit 1
+          fi
           TITLE="Upstream update available"
           EXISTING=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number')
           if [ -n "$EXISTING" ]; then

@@ -7,7 +7,7 @@ Expect this to take 10 minutes when nothing conflicts, longer when upstream touc
 
 ## When
 
-- The **Upstream update available** issue appears. A weekly GitHub Action opens it, listing new commits and the files both sides changed.
+- The weekly **Upstream watch** GitHub Action reports new commits. With Issues enabled on the repo it opens an "Upstream update available" issue; with Issues off it fails the run and GitHub emails you, with the list in the run summary.
 - Or any time: `bash scripts/sync-upstream.sh --check`.
 
 ## Steps
